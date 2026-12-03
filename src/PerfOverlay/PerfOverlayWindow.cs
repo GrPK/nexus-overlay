@@ -30,6 +30,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private const uint UlwAlpha = 2;
     private const uint ForegroundSettleMs = 60;
     private const uint IdleCadenceMs = 1000;
+    private const int MaxFeedMisses = 10;
     private const long HotkeyRetryMs = 30_000;
     private const int ScreenMarginPx = 10;
     private static readonly UIntPtr TickTimer = new(1);
@@ -58,6 +59,8 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private uint* _pixels;
     private uint[] _background = Array.Empty<uint>();
     private bool _shown;
+    private int _feedMisses;
+    private IntPtr _gameMonitor;
     private int _x = int.MinValue;
     private int _y = int.MinValue;
     private List<(string Id, Native.RECT Bounds)>? _displays;
@@ -143,6 +146,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
                 return IntPtr.Zero;
             case Native.WM_DISPLAYCHANGE:
                 _displays = null;
+                _gameMonitor = IntPtr.Zero;
                 _x = int.MinValue;
                 Schedule(ForegroundSettleMs);
                 return IntPtr.Zero;
@@ -256,6 +260,13 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
 
         var frames = PerfGraph.FramesFor(_layout?.GraphWidth is > 0 and var g ? g : 200);
         var feed = _source.Fetch(_config.ShowFrametime ? frames : 0, _hotkeyStatus);
+        if (feed is null && _shown && ++_feedMisses < MaxFeedMisses)
+        {
+            // A slow or missed request keeps the last frame on screen; only a service that stays gone hides it.
+            SetCadence((uint)_config.IntervalMs);
+            return;
+        }
+        if (feed is not null) _feedMisses = 0;
         var foreground = Native.GetForegroundWindow();
         var fullscreen = IsFullscreen(foreground, out var foregroundMonitor);
         if (feed is null || !PerfVisibility.Visible(_config, hidden, feed, fullscreen))
@@ -304,7 +315,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
             _shown = true;
             Raise();
         }
-        else if (foreground != IntPtr.Zero && (Native.GetWindowLongW(foreground, Native.GWL_EXSTYLE) & Native.WS_EX_TOPMOST) != 0)
+        else if (CoveredByVisibleWindow())
         {
             Raise();
         }
@@ -313,6 +324,15 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
 
     private void Raise() => Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0,
         Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | SwpNoOwnerZOrder);
+
+    // Anything above a topmost window is another topmost window; the walk is bounded so a deep stack of hidden ones stays cheap.
+    private bool CoveredByVisibleWindow()
+    {
+        var above = Native.GetWindow(_hwnd, Native.GW_HWNDPREV);
+        for (var i = 0; above != IntPtr.Zero && i < 64; i++, above = Native.GetWindow(above, Native.GW_HWNDPREV))
+            if (Native.IsWindowVisible(above)) return true;
+        return false;
+    }
 
     private void Hide()
     {
@@ -342,7 +362,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         return name is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
     }
 
-    // The chosen display, else the game's display while a game is presenting, else the primary.
+    // The chosen display, else the display of the last game in front (it stays there when focus moves away), else the primary.
     private IntPtr PickMonitor(IntPtr foreground, IntPtr foregroundMonitor, bool gameInFront)
     {
         if (_config.DisplayId.Length > 0)
@@ -356,8 +376,8 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
             }
         }
         if (gameInFront && foreground != IntPtr.Zero)
-            return foregroundMonitor != IntPtr.Zero ? foregroundMonitor : Native.MonitorFromWindow(foreground, Native.MONITOR_DEFAULTTONEAREST);
-        return Native.MonitorFromPoint(new Native.POINT(), Native.MONITOR_DEFAULTTOPRIMARY);
+            _gameMonitor = foregroundMonitor != IntPtr.Zero ? foregroundMonitor : Native.MonitorFromWindow(foreground, Native.MONITOR_DEFAULTTONEAREST);
+        return _gameMonitor != IntPtr.Zero ? _gameMonitor : Native.MonitorFromPoint(new Native.POINT(), Native.MONITOR_DEFAULTTOPRIMARY);
     }
 
     private static List<(string, Native.RECT)> EnumerateDisplays()
