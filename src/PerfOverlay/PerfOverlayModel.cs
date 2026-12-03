@@ -223,11 +223,12 @@ internal static class PerfFormat
 
 internal static class PerfVisibility
 {
-    /// <summary>On screen now. "In games" needs a presenting focused app that is a known game or fills its display.</summary>
+    /// <summary>On screen now. The shortcut's hide beats the Settings preview. "In games" needs a presenting focused app that is a known game or fills its display.</summary>
     public static bool Visible(PerfOverlayConfig c, bool hidden, PerfFeed? feed, bool foregroundFullscreen)
     {
+        if (c.Enabled && hidden) return false;
         if (feed?.Preview ?? c.Preview) return true;
-        if (!c.Enabled || hidden) return false;
+        if (!c.Enabled) return false;
         if (c.ShowAlways) return true;
         return feed?.Fps is not null && (feed.Game || foregroundFullscreen);
     }

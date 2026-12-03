@@ -151,10 +151,17 @@ public class PerfVisibilityTests
     }
 
     [Fact]
-    public void Preview_shows_regardless_of_hide_and_games()
+    public void Preview_shows_regardless_of_games()
     {
-        var c = new PerfOverlayConfig { Preview = true };
-        Assert.True(PerfVisibility.Visible(c, true, new PerfFeed { Preview = true }, false));
+        var c = new PerfOverlayConfig { Enabled = true, Preview = true };
+        Assert.True(PerfVisibility.Visible(c, false, new PerfFeed { Preview = true }, false));
+    }
+
+    [Fact]
+    public void Hidden_by_the_shortcut_beats_the_preview()
+    {
+        var c = new PerfOverlayConfig { Enabled = true, Preview = true };
+        Assert.False(PerfVisibility.Visible(c, true, new PerfFeed { Preview = true }, false));
     }
 
     [Fact]
