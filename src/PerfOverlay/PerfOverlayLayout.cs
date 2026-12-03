@@ -67,7 +67,7 @@ internal static class PerfOverlayLayout
     public const int ValueEmPx = 18;
     public const int LabelEmPx = 17;
     public const int UnitEmPx = 10;
-    private const double PlatePad = 6, LabelGap = 10, CellGap = 9, UnitGap = 1, RowGap = 2, BlockGap = 4, PrefixGap = 3, ShapeGap = 5, SeparatorGap = 8, TagGap = 6;
+    private const double PlatePad = 6, LabelGap = 10, CellGap = 9, UnitGap = 1, RowGap = 2, BlockGap = 4, PrefixGap = 4.5, ShapeGap = 5, SeparatorGap = 8, TagGap = 6;
 
     public static int Outline(double scale) => Math.Max(1, (int)Math.Round(scale));
 
@@ -105,6 +105,8 @@ internal static class PerfOverlayLayout
         public readonly List<int> ValueW = new();
         public readonly List<int> UnitW = new();
         public readonly List<int> PrefixW = new();
+        public readonly List<int> CellW = new();
+        public int[] Start = Array.Empty<int>();
         public int[] ValueRight = Array.Empty<int>();
         public int[] UnitLeft = Array.Empty<int>();
     }
@@ -198,7 +200,7 @@ internal static class PerfOverlayLayout
         var cellsLeft = left + (labelWidth > 0 ? labelWidth + x.LabelGap : 0);
         var sc = ShapeContext(x, lines, cellsLeft);
         // With sub-labels, values, tracks and graphs all start at one x; without them the cells column is the values column.
-        AssignColumns(x, lines, sc.UseSub ? sc.TrackLeft : cellsLeft);
+        AssignColumns(x, lines, sc.UseSub ? sc.TrackLeft : cellsLeft, sc.UseSub);
 
         var right = left;
         var y = x.Pad;
@@ -298,7 +300,7 @@ internal static class PerfOverlayLayout
     }
 
     // Column N of every GPU or CPU number line shares one x; other groups lay their lines out alone.
-    private static void AssignColumns(Ctx x, List<Line> lines, int cellsLeft)
+    private static void AssignColumns(Ctx x, List<Line> lines, int cellsLeft, bool leftAligned)
     {
         var shared = new ColumnSet();
         var sets = new List<ColumnSet> { shared };
@@ -326,10 +328,15 @@ internal static class PerfOverlayLayout
                     set.ValueW.Add(0);
                     set.UnitW.Add(0);
                     set.PrefixW.Add(0);
+                    set.CellW.Add(0);
                 }
                 if (e.Metric.Prefix.Length > 0) set.PrefixW[k] = Math.Max(set.PrefixW[k], x.Measure(PerfFont.Unit, e.Metric.Prefix) + x.Px(PrefixGap));
                 set.ValueW[k] = Math.Max(set.ValueW[k], x.Measure(PerfFont.Value, e.Template));
                 if (e.Metric.Unit.Length > 0) set.UnitW[k] = Math.Max(set.UnitW[k], x.Measure(PerfFont.Unit, e.Metric.Unit));
+                var own = (e.Metric.Prefix.Length > 0 ? x.Measure(PerfFont.Unit, e.Metric.Prefix) + x.Px(PrefixGap) : 0)
+                    + x.Measure(PerfFont.Value, e.Template)
+                    + (e.Metric.Unit.Length > 0 ? x.UnitGap + x.Measure(PerfFont.Unit, e.Metric.Unit) : 0);
+                set.CellW[k] = Math.Max(set.CellW[k], own);
             }
         }
         foreach (var set in sets)
@@ -337,7 +344,18 @@ internal static class PerfOverlayLayout
             var n = set.ValueW.Count;
             set.ValueRight = new int[n];
             set.UnitLeft = new int[n];
+            set.Start = new int[n];
             var px = cellsLeft;
+            if (leftAligned)
+            {
+                // Each cell starts at its column's left edge: prefix, then value, then the unit right after the value.
+                for (var k = 0; k < n; k++)
+                {
+                    set.Start[k] = px;
+                    px += set.CellW[k] + x.CellGap;
+                }
+                continue;
+            }
             for (var k = 0; k < n; k++)
             {
                 if (k > 0) px += x.CellGap;
@@ -350,6 +368,24 @@ internal static class PerfOverlayLayout
 
     // Every line centers its text on the same axis, so labels, values and sub-labels share a baseline.
     private static int BaselineOf(Ctx x, Line line) => line.Top + (line.Height - x.Value.CapHeight) / 2 + x.Value.CapHeight;
+
+    private static void PlaceLeftAlignedCell(Ctx x, PerfSlot slot, Entry e, ColumnSet set, int k, Line line, int baseline, int valueTop, int unitTop)
+    {
+        var start = set.Start[k];
+        var valueLeft = start;
+        if (e.Metric.Prefix.Length > 0)
+        {
+            x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Unit, e.Metric.Prefix, start, baseline - x.Unit.Ascent, default));
+            valueLeft += x.Measure(PerfFont.Unit, e.Metric.Prefix) + x.Px(PrefixGap);
+        }
+        slot.LeftAligned = true;
+        slot.UnitGap = x.UnitGap;
+        slot.ValueRight = valueLeft;
+        slot.ValueTop = valueTop;
+        slot.UnitTop = unitTop;
+        slot.Unit = e.Metric.Unit;
+        slot.Ink = new PerfRect(start - x.Ink, line.Top, start + set.CellW[k] + x.Ink, line.Top + line.Height);
+    }
 
     /// <summary>Adds the slots of one line and returns its right edge. <paramref name="frameWidth"/> sets the frame-time graph's width.</summary>
     private static int PlaceLine(Ctx x, Line line, ShapeCtx sc, int cellsLeft, int left, int frameWidth)
@@ -366,6 +402,13 @@ internal static class PerfOverlayLayout
                 var e = line.Entries[k];
                 var slot = NewSlot(e, PerfShape.None);
                 slot.HasText = true;
+                if (sc.UseSub)
+                {
+                    PlaceLeftAlignedCell(x, slot, e, set, k, line, baseline, valueTop, unitTop);
+                    right = Math.Max(right, slot.Ink.Right - x.Ink);
+                    x.Slots.Add(slot);
+                    continue;
+                }
                 slot.ValueRight = set.ValueRight[k];
                 slot.ValueTop = valueTop;
                 slot.UnitLeft = set.UnitLeft[k];

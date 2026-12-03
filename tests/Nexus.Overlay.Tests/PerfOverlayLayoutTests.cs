@@ -85,7 +85,7 @@ public class PerfOverlayLayoutTests
         Assert.Equal(Slot(withBars, 0).ShapeRect.Left, Slot(withBars, 4).ShapeRect.Left);
         Assert.Equal(Slot(withBars, 0).ShapeRect.Width, Slot(withBars, 3).ShapeRect.Width);
         Assert.Equal(Slot(withBars, 0).ValueRight, Slot(withBars, 3).ValueRight);
-        Assert.Equal(Slot(numbersOnly, 0).ValueRight - Slot(numbersOnly, 1).ValueRight, Slot(withBars, 1).ValueRight - Slot(withBars, 2).ValueRight);
+        Assert.Equal(Slot(withBars, 0).ShapeRect.Left, Slot(withBars, 1).ValueRight);
         Assert.Empty(numbersOnly.Statics.Where(s => s.Font == PerfFont.Unit));
     }
 
@@ -96,10 +96,11 @@ public class PerfOverlayLayoutTests
         var trackLeft = Slot(layout, 0).ShapeRect.Left;
         Assert.Equal(trackLeft, Slot(layout, 3).ShapeRect.Left);
         Assert.Equal(trackLeft, Slot(layout, 5).ShapeRect.Left);
-        // Template widths: three glyphs for temperature and fps, five for the clock, ten px each.
-        Assert.Equal(trackLeft, Slot(layout, 1).ValueRight - 30);
-        Assert.Equal(trackLeft, Slot(layout, 4).ValueRight - 30);
-        Assert.Equal(trackLeft, Slot(layout, 6).ValueRight - 50);
+        Assert.All(new[] { 1, 4, 6 }, i =>
+        {
+            Assert.True(Slot(layout, i).LeftAligned);
+            Assert.Equal(trackLeft, Slot(layout, i).ValueRight);
+        });
     }
 
     [Fact]
@@ -124,6 +125,20 @@ public class PerfOverlayLayoutTests
     }
 
     [Fact]
+    public void In_sub_labeled_configs_a_prefix_hugs_its_own_value_and_the_cell_gap_precedes_it()
+    {
+        var layout = Compile(Config("stacked", "gpu.load:bar", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock"));
+        var hot = layout.Statics.Single(s => s.Text == "HOT");
+        var mem = layout.Statics.Single(s => s.Text == "MEM");
+        var gap = Slot(layout, 2).ValueRight - (hot.X + Measure(PerfFont.Unit, "HOT"));
+        Assert.True(gap > 0 && gap < 9);
+        Assert.Equal(gap, Slot(layout, 3).ValueRight - (mem.X + Measure(PerfFont.Unit, "MEM")));
+        // The full cell gap sits between the previous cell's end and the prefix.
+        var previousEnd = Slot(layout, 1).ValueRight + 30 + 1 + 12;
+        Assert.Equal(9, hot.X - previousEnd);
+    }
+
+    [Fact]
     public void Hotspot_and_memory_temperatures_carry_a_prefix_and_a_plain_unit()
     {
         var layout = Compile(Config("stacked", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock"));
@@ -133,7 +148,6 @@ public class PerfOverlayLayoutTests
         Assert.Equal("°C", Slot(layout, 2).Unit);
         var hot = layout.Statics.Single(s => s.Text == "HOT");
         Assert.True(hot.X + Measure(PerfFont.Unit, "HOT") < Slot(layout, 1).ValueRight);
-        Assert.True(hot.X >= Slot(layout, 0).UnitLeft);
     }
 
     [Fact]
@@ -143,8 +157,7 @@ public class PerfOverlayLayoutTests
         var time = Slot(layout, 2);
         Assert.Equal(["GPU", "CPU"], layout.Statics.Where(s => s.Kind == PerfStaticKind.Text && s.Font == PerfFont.Label).Select(s => s.Text));
         Assert.True(time.Ink.Top >= Slot(layout, 1).Ink.Bottom);
-        // Template widths: three glyphs for the temperature, five for the clock, ten px each.
-        Assert.Equal(Slot(layout, 0).ValueRight - 30, time.ValueRight - 50);
+        Assert.Equal(Slot(layout, 0).ValueRight, time.ValueRight);
     }
 
     [Fact]
