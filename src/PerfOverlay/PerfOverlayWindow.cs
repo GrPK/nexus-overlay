@@ -66,10 +66,10 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     /// <summary>Thread body: create the window, pump its messages until WM_QUIT, tear down.</summary>
     public static void Run(PerfOverlayController controller, Func<int, PerfFeed?> fetch)
     {
-        PerfThreadQos.Apply();
         var window = new PerfOverlayWindow(controller, fetch);
         try
         {
+            PerfThreadQos.Apply();
             if (window.Create())
             {
                 while (Native.GetMessageW(out var msg, IntPtr.Zero, 0, 0))

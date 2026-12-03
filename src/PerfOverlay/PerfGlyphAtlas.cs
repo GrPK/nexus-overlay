@@ -39,6 +39,7 @@ internal sealed unsafe class PerfGlyphAtlas : IDisposable
     private readonly IntPtr _dc;
     private IntPtr _bitmap;
     private IntPtr _oldBitmap;
+    private IntPtr _oldFont;
     private uint* _bits;
     private int _bitsWidth;
     private int _bitsHeight;
@@ -82,12 +83,15 @@ internal sealed unsafe class PerfGlyphAtlas : IDisposable
     {
         var px = Math.Max(6, (int)Math.Round(emPx * Scale));
         var font = CreateFontW(-px, 0, 0, 0, FwBold, 0, 0, 0, 1 /* DEFAULT_CHARSET */, 0, 0, AntialiasedQuality, 0, Face);
-        SelectObject(_dc, font);
+        var previous = SelectObject(_dc, font);
+        if (_oldFont == IntPtr.Zero) _oldFont = previous;
         if (!FaceIs(Face))
         {
+            var fallback = CreateFontW(-px, 0, 0, 0, FwBold, 0, 0, 0, 1, 0, 0, AntialiasedQuality, 0, FallbackFace);
+            // DeleteObject fails on a font still selected into a DC, so the fallback goes in first.
+            SelectObject(_dc, fallback);
             DeleteObject(font);
-            font = CreateFontW(-px, 0, 0, 0, FwBold, 0, 0, 0, 1, 0, 0, AntialiasedQuality, 0, FallbackFace);
-            SelectObject(_dc, font);
+            font = fallback;
         }
         TEXTMETRICW tm;
         GetTextMetricsW(_dc, &tm);
@@ -203,6 +207,7 @@ internal sealed unsafe class PerfGlyphAtlas : IDisposable
             DeleteObject(_bitmap);
             _bitmap = IntPtr.Zero;
         }
+        if (_oldFont != IntPtr.Zero) SelectObject(_dc, _oldFont);
         foreach (var face in _faces)
             if (face is not null && face.Font != IntPtr.Zero) DeleteObject(face.Font);
         DeleteDC(_dc);

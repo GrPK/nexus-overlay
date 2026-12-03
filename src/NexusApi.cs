@@ -89,7 +89,8 @@ internal sealed class NexusApi
         }
     }
 
-    private static readonly TimeSpan PerfFeedTimeout = TimeSpan.FromMilliseconds(1500);
+    // Bounds how long a stopped overlay thread lingers; stays under PerfOverlayController.StopJoinMs.
+    private static readonly TimeSpan PerfFeedTimeout = TimeSpan.FromMilliseconds(700);
 
     /// <summary>True when the service accepted the monitor map.</summary>
     public async Task<bool> PostMonitorsAsync(List<OverlayMonitorEntry> monitors)

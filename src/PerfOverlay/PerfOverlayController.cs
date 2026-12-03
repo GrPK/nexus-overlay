@@ -14,6 +14,7 @@ internal sealed class PerfOverlayController
     private const int StopJoinMs = 1000;
     private readonly object _gate = new();
     private Thread? _thread;
+    private Thread? _stopping;
     private IntPtr _hwnd;
     private PerfOverlayConfig? _pending;
 
@@ -39,7 +40,14 @@ internal sealed class PerfOverlayController
             if (_thread is null)
             {
                 _hwnd = IntPtr.Zero;
-                _thread = new Thread(() => PerfOverlayWindow.Run(this, fetch))
+                var previous = _stopping;
+                _stopping = null;
+                _thread = new Thread(() =>
+                {
+                    // A stopped thread may still be inside a feed request; its window goes before this one exists.
+                    if (previous is not null && !previous.Join(StopJoinMs)) Log.Warn("perf-overlay: previous thread did not stop in time");
+                    PerfOverlayWindow.Run(this, fetch);
+                })
                 {
                     IsBackground = true,
                     Name = "perf-overlay",
@@ -55,6 +63,7 @@ internal sealed class PerfOverlayController
         if (hwnd != IntPtr.Zero) Native.PostMessageW(hwnd, PerfOverlayWindow.WmApplyConfig, IntPtr.Zero, IntPtr.Zero);
     }
 
+    /// <summary>Never waits: the overlay thread closes after its current tick, and a restart waits for it on its own thread.</summary>
     public void Stop()
     {
         Thread? thread;
@@ -66,11 +75,11 @@ internal sealed class PerfOverlayController
             _thread = null;
             _hwnd = IntPtr.Zero;
             _pending = null;
+            if (thread is not null) _stopping = thread;
         }
         if (thread is null) return;
+        // Before the window exists, Attach sees the thread replaced and it exits on its own.
         if (hwnd != IntPtr.Zero) Native.PostMessageW(hwnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
-        // A restart right after must not overlap the old window.
-        if (!thread.Join(StopJoinMs)) Log.Warn("perf-overlay: thread did not stop in time");
         Log.Info("perf-overlay: stopped");
     }
 
