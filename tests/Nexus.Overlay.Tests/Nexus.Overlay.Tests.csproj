@@ -58,6 +58,9 @@
     <Compile Include="..\..\src\Logger.cs" Link="src\Logger.cs" />
     <Compile Include="..\..\src\PanelRank.cs" Link="src\PanelRank.cs" />
     <Compile Include="..\..\src\DashboardBoundsClamp.cs" Link="src\DashboardBoundsClamp.cs" />
+    <Compile Include="..\..\src\PerfOverlay\PerfOverlayModel.cs" Link="src\PerfOverlay\PerfOverlayModel.cs" />
+    <Compile Include="..\..\src\PerfOverlay\PerfOverlayLayout.cs" Link="src\PerfOverlay\PerfOverlayLayout.cs" />
+    <Compile Include="..\..\src\PerfOverlay\PerfRaster.cs" Link="src\PerfOverlay\PerfRaster.cs" />
   </ItemGroup>
 
 </Project>

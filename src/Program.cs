@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Nexus.Overlay.Capture;
+using Nexus.Overlay.PerfOverlay;
 using Nexus.Overlay.Win32;
 
 namespace Nexus.Overlay;
@@ -39,6 +40,7 @@ internal static class Program
     private static MonitorKioskManager? _monitorKiosks;
     private static StreamHostManager? _streamHosts;
     private static readonly IdentifyOverlay Identify = new();
+    private static readonly PerfOverlayController PerfOverlayHost = new();
     private static uint _showDashboardMsg;
     private static uint _showDashboardSettingsMsg;
     private static uint _showPanelKioskMsg;
@@ -161,6 +163,7 @@ internal static class Program
 
         // Cleanup: dispose kiosks, then dashboard, then per-monitor overlays.
         Native.KillTimer(_marshalerHwnd, TIMER_PREFS_POLL);
+        PerfOverlayHost.Stop();
         Native.WTSUnRegisterSessionNotification(_marshalerHwnd);
         _memSampler?.Dispose();
         _memSampler = null;
@@ -344,6 +347,10 @@ internal static class Program
             return false;
         }
         if (Identify.Active)
+        {
+            return false;
+        }
+        if (PerfOverlayHost.Active)
         {
             return false;
         }
@@ -616,6 +623,8 @@ internal static class Program
         catch (Exception ex) { Log.Error($"identify: {ex.Message}"); }
         try { _streamHosts?.Reconcile(state.Streams, _pairedToken); }
         catch (Exception ex) { Log.Error($"stream-host reconcile: {ex.Message}"); }
+        try { if (_api is { } api) PerfOverlayHost.Apply(new PerfFeedSource(api.GetPerfFeed, api.PostPerfHidden), state.PerfOverlay); }
+        catch (Exception ex) { Log.Error($"perf-overlay: {ex.Message}"); }
         if (IsIdle()) MaybeArmIdleExitTimer();
         else DisarmIdleExitTimer();
     }

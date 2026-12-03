@@ -66,6 +66,56 @@ internal sealed class NexusApi
         }
     }
 
+    /// <summary>
+    /// One performance-overlay tick, sent synchronously from the overlay's own
+    /// thread so no thread-pool work competes with a game. Null = failed.
+    /// </summary>
+    public PerfFeed? GetPerfFeed(int frames, string hotkeyStatus)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get,
+                $"/overlay/perf?frames={frames}&hotkey={Uri.EscapeDataString(hotkeyStatus)}");
+            if (!string.IsNullOrEmpty(Token))
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token);
+            using var cts = new System.Threading.CancellationTokenSource(PerfFeedTimeout);
+            using var resp = _http.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var stream = resp.Content.ReadAsStream(cts.Token);
+            return JsonSerializer.Deserialize(stream, ApiJson.Default.PerfFeed);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static readonly TimeSpan PerfFeedTimeout = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Fire and forget: persists the shortcut's hide state.</summary>
+    public void PostPerfHidden(bool hidden) => _ = PostPerfHiddenAsync(hidden);
+
+    private async Task PostPerfHiddenAsync(bool hidden)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "/overlay/perf/hidden")
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(new PerfHiddenBody { Hidden = hidden }, ApiJson.Default.PerfHiddenBody),
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+            };
+            if (!string.IsNullOrEmpty(Token))
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token);
+            using var resp = await _http.SendAsync(req).ConfigureAwait(false);
+        }
+        catch
+        {
+            /* the next state poll carries the service's value */
+        }
+    }
+
     /// <summary>True when the service accepted the monitor map.</summary>
     public async Task<bool> PostMonitorsAsync(List<OverlayMonitorEntry> monitors)
     {
@@ -141,6 +191,73 @@ internal sealed class OverlayState
     public List<StreamAssignment> Streams { get; set; } = new();
     [JsonPropertyName("identify")]
     public IdentifyState? Identify { get; set; }
+    /// <summary>Null from a service that predates the performance overlay.</summary>
+    [JsonPropertyName("perfOverlay")]
+    public PerfOverlayState? PerfOverlay { get; set; }
+}
+
+/// <summary>The perfOverlay block of /overlay/state; names mirror the service DTO.</summary>
+internal sealed class PerfOverlayState
+{
+    public bool Enabled { get; set; }
+    public bool Preview { get; set; }
+    public bool Hidden { get; set; }
+    public string Show { get; set; } = "games";
+    public string Corner { get; set; } = "top-left";
+    public string DisplayId { get; set; } = "";
+    public int ScalePercent { get; set; } = 100;
+    public bool ShowGpu { get; set; } = true;
+    public bool ShowCpu { get; set; } = true;
+    public bool ShowRam { get; set; } = true;
+    public bool ShowFps { get; set; } = true;
+    public bool ShowFrametime { get; set; } = true;
+    public bool ShowClock { get; set; } = true;
+    public bool ShowPower { get; set; } = true;
+    public bool Plate { get; set; }
+    public bool HideFromCapture { get; set; }
+    public int IntervalMs { get; set; } = 500;
+}
+
+/// <summary>GET /overlay/perf. A null row has no data on this machine or is turned off.</summary>
+internal sealed class PerfFeed
+{
+    public bool Preview { get; set; }
+    public bool Game { get; set; }
+    public PerfDevice? Gpu { get; set; }
+    public PerfDevice? Cpu { get; set; }
+    public PerfRam? Ram { get; set; }
+    public PerfFps? Fps { get; set; }
+}
+
+internal sealed class PerfDevice
+{
+    public double? TempC { get; set; }
+    public string TempLevel { get; set; } = "ok";
+    public double? LoadPct { get; set; }
+    public double? ClockMhz { get; set; }
+    public double? PowerW { get; set; }
+}
+
+internal sealed class PerfRam
+{
+    public double? UsedMb { get; set; }
+    public string Level { get; set; } = "ok";
+}
+
+internal sealed class PerfFps
+{
+    public double Fps { get; set; }
+    public double FrameMs { get; set; }
+    public double? AvgFps { get; set; }
+    public double? Low1Fps { get; set; }
+    public double? MedianMs { get; set; }
+    public string? Api { get; set; }
+    public float[] FrameTimesMs { get; set; } = Array.Empty<float>();
+}
+
+internal sealed class PerfHiddenBody
+{
+    public bool Hidden { get; set; }
 }
 
 /// <summary>A display identify still showing. A new token restarts it; RemainingMs is what is left.</summary>
@@ -257,6 +374,9 @@ internal sealed class ClientMemSample
 [JsonSerializable(typeof(OverlayMonitorsBody))]
 [JsonSerializable(typeof(StreamAssignment))]
 [JsonSerializable(typeof(List<StreamAssignment>))]
+[JsonSerializable(typeof(PerfOverlayState))]
+[JsonSerializable(typeof(PerfFeed))]
+[JsonSerializable(typeof(PerfHiddenBody))]
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 internal partial class ApiJson : JsonSerializerContext
 {

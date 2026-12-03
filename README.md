@@ -14,19 +14,30 @@ Native AOT, no Microsoft.Web.WebView2.Core dependency: the WebView2 host calls `
 
 All surfaces load the same React app from [`nexus-web`](https://github.com/hello-nexus/nexus-web); the URL path picks which view loads.
 
+### Performance overlay
+
+`PerfOverlayWindow` is the one native surface: an in-game stats overlay (GPU and CPU temperature, load, clock and power, RAM in use, FPS with 1% low and average, and a frame-time graph with stutters in red), off by default and turned on in Settings > Monitoring. It uses no WebView2.
+
+- **Zero setup.** It works for any game the service's FPS capture sees, with no per-game profiles. "In games" shows it while the focused app presents frames and is a known game or fills its display; "Always" keeps it up.
+- **No injection.** Nothing is loaded into, hooked inside or read from a game process. The overlay is a layered, click-through, non-activating topmost window drawn from a premultiplied DIB with `UpdateLayeredWindow`, so it is safe with anti-cheat. The cost of that design: a game in true exclusive fullscreen (fullscreen optimizations disabled) can cover it; borderless and the default flip-model fullscreen show it.
+- **Out of the game's way.** It runs on its own below-normal thread with EcoQoS (efficiency cores on hybrid CPUs, Windows 11). It wakes only on its update interval (250, 500 or 1000 ms), a foreground change, the shortcut or a config change; each wake is one small `GET /overlay/perf`, and pixels are recomposed, changed rows only, when a value moved. Glyphs are rasterized once per size with GDI and blended from cached masks after that. The window hugs the drawn content, never a full-screen layer, and does no GPU work.
+- **Shortcut.** Ctrl+Alt+F10 shows or hides it while the feature is on, through `RegisterHotKey` only (no keyboard hook, raw input or key polling). The hide state persists in the service; a registration failure (another app owns the combination) shows in Settings.
+- **Hide from screen recordings** sets `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004 and later).
+- The Settings section previews it live while open (a short service-side lease, so a closed tab cannot leave it up).
+
 ## How it's driven
 
 `nexus-overlay.exe` runs as a per-session singleton (named `Local\Nexus.Overlay.Singleton`). The tray in [`nexus-service`](https://github.com/hello-nexus/nexus-service) signals it by registered Win32 messages:
 
 - `Nexus.Overlay.ShowDashboard` - show / focus the dashboard window.
 - `Nexus.Overlay.ShowPanelKiosk` / `…HidePanelKiosk` - toggle the Y70/Y80 panel.
-- `Nexus.Overlay.PrefsChanged` - re-read the panel and display assignments from the service.
+- `Nexus.Overlay.PrefsChanged` - re-read the panel and display assignments and the performance overlay settings from the service.
 
 At boot, and on every display change, the host posts its EnumDisplayMonitors index to stable display id map to the service's `/overlay/monitors`.
 
 The identify badge (Devices > Displays) is not a surface: the service puts an `identify` block in `/overlay/state` and sends `PrefsChanged`, and the host shows a layered, click-through, non-activating badge on each listed monitor for the time left, whether or not that monitor has a panel. A showing badge holds idle exit until it closes.
 
-When no surface needs to be visible (no panel assignments, dashboard hidden, panel hidden) the process self-terminates after a short grace window. The next "Open Nexus" click re-spawns it.
+When no surface needs to be visible (no panel assignments, dashboard hidden, panel hidden, performance overlay off) the process self-terminates after a short grace window. The next "Open Nexus" click re-spawns it.
 
 ## Source layout
 
@@ -50,10 +61,11 @@ src/
   MonitorMapPublisher.cs  # serialized, coalescing post of the monitor map
   IdentifyOverlay.cs      # display identify: a click-through badge per monitor, from the identify block of /overlay/state
   IdentifyBadge.cs        # pure badge size and fade curve
+  PerfOverlay/            # performance overlay: own-thread layered window, glyph atlas, pure rows/layout/graph/raster math
   PanelFrost.cs           # pure frost plan, plate diffing and tint policy
   FrostLayer.cs           # acrylic plates under a see-through panel's cards (Windows 11)
   RegionLayout.cs         # hit-test rect reader
-  NexusApi.cs             # tiny REST client to nexus-service for /pair + /overlay/state
+  NexusApi.cs             # tiny REST client to nexus-service for /pair, /overlay/state and the performance overlay feed
   Logger.cs               # rolling file logger
   Capture/                # streamed panels: off-screen host + manager + hand-rolled Windows.Graphics.Capture / D3D11 interop
   Media/                  # streamed panels: hand-rolled Media Foundation H.264 encoder, frame framing, ingest client
