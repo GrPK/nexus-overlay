@@ -114,7 +114,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         return true;
     }
 
-    // The clock follows the user's short time format without seconds; probing both halves of the day sizes a 12-hour suffix.
+    // The clock follows the user's short time format without seconds; both halves of the day are probed so the layout can reserve the wider form.
     private static void InstallClockFormat()
     {
         PerfFormat.SystemTime = WriteUserTime;
@@ -127,7 +127,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
             PerfFormat.SystemTime = null;
             return;
         }
-        PerfFormat.ClockTemplate = new string(nb >= na ? b[..nb] : a[..na]);
+        PerfFormat.ClockSamples = new[] { new string(a[..na]), new string(b[..nb]) };
     }
 
     private static int WriteUserTime(DateTime local, Span<char> dest)
@@ -298,7 +298,11 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         var full = _layout is null || key != _key;
         if (full)
         {
-            _layout = PerfOverlayLayout.Compile(_config, _present, _widen, (int)key.Cores, scale, _atlas.Measure, _atlas.Metrics);
+            var compiled = PerfOverlayLayout.Compile(_config, _present, _widen, key.Cores, scale, _atlas.Measure, _atlas.Metrics);
+            // A failed surface leaves no layout, so the next tick recompiles instead of drawing into a null buffer.
+            _layout = null;
+            EnsureSurface(compiled.Width, compiled.Height);
+            _layout = compiled;
             _key = key;
             _changed = new bool[_layout.Slots.Length];
             _dirty = new bool[_layout.Slots.Length];
@@ -435,7 +439,6 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         var slots = layout.Slots;
         if (full)
         {
-            EnsureSurface(layout.Width, layout.Height);
             _base = new uint[layout.Width * layout.Height];
             BuildBase(layout);
             _base.AsSpan().CopyTo(Pixels(layout));
@@ -484,7 +487,8 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         return union;
     }
 
-    private Span<uint> Pixels(PerfCompiledLayout layout) => new(_pixels, layout.Width * layout.Height);
+    private Span<uint> Pixels(PerfCompiledLayout layout) =>
+        _pixels is null ? throw new InvalidOperationException("no surface") : new(_pixels, layout.Width * layout.Height);
 
     // Plate, group tags, separators and bar tracks: nothing that changes between ticks.
     private void BuildBase(PerfCompiledLayout layout)

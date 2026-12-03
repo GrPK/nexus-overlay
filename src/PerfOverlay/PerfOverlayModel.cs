@@ -204,7 +204,7 @@ internal sealed record PerfOverlayConfig
 /// <summary>Writes readings as text into caller buffers, so a tick formats nothing on the heap.</summary>
 internal static class PerfFormat
 {
-    /// <summary>Longest text any format writes: five digits and a sign-free decimal or a clock.</summary>
+    /// <summary>Capacity of every text buffer; a formatted value or clock must fit.</summary>
     public const int MaxChars = 12;
 
     public static int Write(PerfValueFormat format, double value, Span<char> dest) => format switch
@@ -221,7 +221,7 @@ internal static class PerfFormat
         return n.TryFormat(dest, out var written, default, System.Globalization.CultureInfo.InvariantCulture) ? written : 0;
     }
 
-    /// <summary>One decimal below 100, whole numbers above, so the text stays within four glyphs.</summary>
+    /// <summary>One decimal while the value is small, whole numbers beyond, so the text width stays bounded.</summary>
     public static int Tenths(double value, Span<char> dest)
     {
         if (!double.IsFinite(value)) return 0;
@@ -243,8 +243,8 @@ internal static class PerfFormat
     /// <summary>The user's short time format, set by the window on Windows; null falls back to HH:mm.</summary>
     public static TimeWriter? SystemTime { get; set; }
 
-    /// <summary>The widest text the clock prints, so its column never moves; a 12-hour format reserves room for the suffix.</summary>
-    public static string ClockTemplate { get; set; } = "00:00";
+    /// <summary>Forms the clock can print (for example morning and evening); the layout reserves the widest by pixels.</summary>
+    public static string[] ClockSamples { get; set; } = Array.Empty<string>();
 
     public static int Time(DateTime local, Span<char> dest)
     {

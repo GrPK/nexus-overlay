@@ -73,10 +73,12 @@ internal sealed unsafe class PerfGlyphAtlas : IDisposable
         return width;
     }
 
-    /// <summary>Rasterizes everything a value can print, so no tick rasterizes a glyph.</summary>
+    /// <summary>Rasterizes the digits, separators and every character the clock can print, so no tick rasterizes a glyph.</summary>
     public void Prewarm()
     {
         foreach (var c in "0123456789.:") Glyph(PerfFont.Value, c);
+        foreach (var sample in PerfFormat.ClockSamples)
+            foreach (var c in sample) Glyph(PerfFont.Value, c);
     }
 
     public PerfGlyph Glyph(PerfFont font, char c)

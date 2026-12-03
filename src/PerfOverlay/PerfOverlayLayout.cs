@@ -83,7 +83,7 @@ internal static class PerfOverlayLayout
         public PerfItemConfig Config = null!;
         public PerfMetricInfo Metric = null!;
         public bool Widen;
-        public string Template => Metric.IsClock ? PerfFormat.ClockTemplate : Widen ? Metric.Template + "9" : Metric.Template;
+        public string Template = "";
         public PerfShow Show => Config.Show;
     }
 
@@ -114,10 +114,26 @@ internal static class PerfOverlayLayout
         {
             var cfg = c.Items[i];
             if (cfg.Metric is null || i >= present.Length || !present[i]) continue;
-            entries.Add(new Entry { Item = i, Config = cfg, Metric = cfg.Metric, Widen = i < widen.Length && widen[i] });
+            var wide = i < widen.Length && widen[i];
+            entries.Add(new Entry { Item = i, Config = cfg, Metric = cfg.Metric, Widen = wide, Template = TemplateFor(cfg.Metric, wide, measure) });
         }
         var ctx = new Ctx(c, scale, measure, metrics, coreCount);
         return c.Layout == PerfLayoutKind.Strip ? Strip(ctx, entries) : Stacked(ctx, entries);
+    }
+
+    private static string TemplateFor(PerfMetricInfo metric, bool widen, Func<PerfFont, string, int> measure)
+    {
+        if (!metric.IsClock) return widen ? metric.Template + "9" : metric.Template;
+        var best = metric.Template;
+        var width = measure(PerfFont.Value, best);
+        foreach (var sample in PerfFormat.ClockSamples)
+        {
+            var w = measure(PerfFont.Value, sample);
+            if (w <= width) continue;
+            best = sample;
+            width = w;
+        }
+        return best;
     }
 
     private sealed class Ctx
@@ -182,7 +198,10 @@ internal static class PerfOverlayLayout
             line.Top = y;
             var entry = line.Entries[0];
             var isFrame = !line.Numbers && entry.Metric.IsFrametime;
-            line.Height = line.Numbers || entry.Show == PerfShow.Bar ? x.TextHeight : x.D.GraphH + 2 * x.Ink;
+            line.Height = !line.Numbers && entry.Metric.IsCores ? Math.Max(x.TextHeight, x.D.SparkH + 2 * x.Ink)
+                : line.Numbers ? x.TextHeight
+                : entry.Show == PerfShow.Bar ? Math.Max(x.TextHeight, x.D.BarH + 2 * x.Ink)
+                : x.D.GraphH + 2 * x.Ink;
             if (isFrame)
             {
                 frameLine = line;
@@ -197,7 +216,7 @@ internal static class PerfOverlayLayout
         {
             var textW = x.Measure(PerfFont.Value, frameLine.Entries[0].Template);
             var unitW = x.Measure(PerfFont.Unit, frameLine.Entries[0].Metric.Unit);
-            var span = right - left - x.CellGap - textW - x.UnitGap - unitW;
+            var span = right - (frameLine.Labeled ? cellsLeft : left) - x.CellGap - textW - x.UnitGap - unitW;
             right = Math.Max(right, PlaceLine(x, frameLine, cellsLeft, left, Math.Max(x.D.GraphW, span)));
         }
 
@@ -319,6 +338,7 @@ internal static class PerfOverlayLayout
 
     private static int BaselineOf(Ctx x, Line line)
     {
+        if (line.Entries[0].Metric.IsCores) return line.Top + (line.Height - x.Value.CapHeight) / 2 + x.Value.CapHeight;
         if (line.Numbers || line.Entries[0].Show == PerfShow.Bar) return line.Top + x.Ink + x.Value.CapHeight;
         return line.Top + x.Ink + (x.D.GraphH - x.Value.CapHeight) / 2 + x.Value.CapHeight;
     }
@@ -351,13 +371,14 @@ internal static class PerfOverlayLayout
         }
 
         var entry = line.Entries[0];
-        var start = entry.Metric.IsFrametime ? left : cellsLeft;
+        var start = entry.Metric.IsFrametime && !line.Labeled ? left : cellsLeft;
         if (entry.Metric.IsCores)
         {
-            var shape = new PerfRect(start, line.Top + x.Ink, start + x.CoresWidth, line.Top + x.Ink + x.D.GraphH);
+            var coresTop = line.Top + (line.Height - x.D.SparkH) / 2;
+            var shape = new PerfRect(start, coresTop, start + x.CoresWidth, coresTop + x.D.SparkH);
             var slot = NewSlot(entry, PerfShape.Cores);
             slot.ShapeRect = shape;
-            slot.Ink = Inflate(shape, x.Ink);
+            slot.Ink = new PerfRect(shape.Left - x.Ink, line.Top, shape.Right + x.Ink, line.Top + line.Height);
             AddCoreTracks(x, shape);
             x.Slots.Add(slot);
             return shape.Right;
@@ -555,7 +576,7 @@ internal static class PerfGraph
         return (float)(Math.Ceiling(top / TopStepMs) * TopStepMs);
     }
 
-    /// <summary>The value at a history graph's top: a fixed 100 for percentages, else a round step above the peak.</summary>
+    /// <summary>The value at a history graph's top: the percent ceiling for percentages, else a round step above the peak.</summary>
     public static float HistoryTop(bool percent, float peak)
     {
         if (percent) return 100f;

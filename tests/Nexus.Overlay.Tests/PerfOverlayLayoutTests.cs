@@ -191,6 +191,99 @@ public class PerfOverlayLayoutTests
         Assert.True(layout.Width <= 4 && layout.Height <= 4);
     }
 
+    private static readonly Dictionary<string, (string Layout, string[] Items)> BuiltIns = new()
+    {
+        ["fps"] = ("stacked", new[] { "fps" }),
+        ["frames"] = ("stacked", new[] { "fps", "fps.low1", "fps.avg", "frametime:graph" }),
+        ["strip"] = ("strip", new[] { "fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram" }),
+        ["standard"] = ("stacked", Standard),
+        ["detailed"] = ("stacked", new[]
+        {
+            "gpu.load:bar", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock", "gpu.power", "gpu.vram:bar", "gpu.fan",
+            "cpu.load:bar", "cpu.temp", "cpu.clock", "cpu.power", "cpu.cores:bar", "ram.used:bar",
+            "fps", "fps.low1", "fps.avg", "frametime:graph", "system.time",
+        }),
+    };
+
+    [Theory]
+    [InlineData("fps")]
+    [InlineData("frames")]
+    [InlineData("strip")]
+    [InlineData("standard")]
+    [InlineData("detailed")]
+    public void Nothing_a_built_in_preset_draws_leaves_its_line_at_any_graph_size(string preset)
+    {
+        foreach (var size in Enum.GetValues<PerfGraphSize>())
+        {
+            foreach (var scale in new[] { 1.0, 2.0 })
+            {
+                var (layout, items) = BuiltIns[preset];
+                var layoutResult = Compile(Config(layout, items) with { GraphSize = size }, scale, cores: 16);
+                AssertContained(layoutResult);
+            }
+        }
+    }
+
+    private static void AssertContained(PerfCompiledLayout l)
+    {
+        var window = new PerfRect(0, 0, l.Width, l.Height);
+        foreach (var s in l.Slots)
+        {
+            Assert.True(s.Ink.Left >= 0 && s.Ink.Top >= 0 && s.Ink.Right <= window.Right && s.Ink.Bottom <= window.Bottom);
+            if (s.Shape != PerfShape.None)
+            {
+                Assert.True(s.ShapeRect.Top >= s.Ink.Top && s.ShapeRect.Bottom <= s.Ink.Bottom, $"{s.Item.Id} shape leaves its line");
+                Assert.True(s.ShapeRect.Left >= s.Ink.Left && s.ShapeRect.Right <= s.Ink.Right);
+            }
+        }
+        foreach (var a in l.Slots)
+        {
+            foreach (var b in l.Slots)
+            {
+                if (a == b || a.Ink.Top == b.Ink.Top) continue;
+                if (a.Ink.Top < b.Ink.Top)
+                    Assert.True(a.Ink.Bottom <= b.Ink.Top || a.Ink.Right <= b.Ink.Left || b.Ink.Right <= a.Ink.Left, $"{a.Item.Id} overlaps {b.Item.Id}");
+            }
+        }
+    }
+
+    [Fact]
+    public void A_cores_line_is_as_tall_as_the_bars_it_draws_and_does_not_reach_the_next_line()
+    {
+        var layout = Compile(Config("stacked", "cpu.load", "cpu.cores:bar", "ram.used:bar") with { GraphSize = PerfGraphSize.Large }, cores: 16);
+        var cores = Slot(layout, 1);
+        Assert.True(cores.Ink.Height >= cores.ShapeRect.Height);
+        Assert.True(cores.Ink.Bottom <= Slot(layout, 2).Ink.Top);
+    }
+
+    [Fact]
+    public void A_group_label_never_sits_on_a_graph()
+    {
+        var layout = Compile(Config("stacked", "frametime:graph", "fps", "fps.low1"));
+        var graph = Slot(layout, 0);
+        var label = layout.Statics.Single(s => s.Kind == PerfStaticKind.Text && s.Text == "FPS");
+        Assert.True(label.X + Measure(PerfFont.Label, "FPS") <= graph.ShapeRect.Left);
+        var unlabeled = Compile(Config("stacked", "fps", "frametime:graph"));
+        Assert.True(Slot(unlabeled, 1).ShapeRect.Left < Slot(unlabeled, 0).ValueRight);
+    }
+
+    [Fact]
+    public void The_clock_reserves_the_widest_form_by_pixels()
+    {
+        PerfFormat.ClockSamples = new[] { "11:59 AM", "23:59", "9:00 PM" };
+        try
+        {
+            var wide = Compile(Config("stacked", "system.time"));
+            PerfFormat.ClockSamples = Array.Empty<string>();
+            var narrow = Compile(Config("stacked", "system.time"));
+            Assert.Equal(narrow.Width + 30, wide.Width);
+        }
+        finally
+        {
+            PerfFormat.ClockSamples = Array.Empty<string>();
+        }
+    }
+
     // ---- strip
 
     [Fact]
