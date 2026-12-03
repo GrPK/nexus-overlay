@@ -45,6 +45,9 @@ foreach (var scalePercent in new[] { 100, 150 })
         };
         var (pixels, w, h) = Render(PerfOverlayConfig.From(state), scalePercent / 100.0);
         tiles.Add((preset.Name, pixels, w, h));
+        var single = new List<(string Name, uint[] Pixels, int W, int H)> { (preset.Name, pixels, w, h) };
+        Directory.CreateDirectory(Path.Combine(outDir, "tiles"));
+        WritePng(Path.Combine(outDir, "tiles", $"{layoutName}-{size}-{scalePercent}-{preset.Name}.png"), Sheet(single, 0x808080u), SheetW(single), SheetH(single));
     }
     foreach (var (bgName, bg) in new[] { ("gray", 0x808080u), ("white", 0xFFFFFFu) })
         WritePng(Path.Combine(outDir, $"{layoutName}-{size}-{scalePercent}-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));

@@ -90,6 +90,53 @@ public class PerfOverlayLayoutTests
     }
 
     [Fact]
+    public void With_sub_labels_values_tracks_and_graphs_share_one_left_edge()
+    {
+        var layout = Compile(Config("stacked", "gpu.load:bar", "gpu.temp", "gpu.clock", "cpu.cores:bar", "fps", "frametime:graph", "system.time"));
+        var trackLeft = Slot(layout, 0).ShapeRect.Left;
+        Assert.Equal(trackLeft, Slot(layout, 3).ShapeRect.Left);
+        Assert.Equal(trackLeft, Slot(layout, 5).ShapeRect.Left);
+        // Template widths: three glyphs for temperature and fps, five for the clock, ten px each.
+        Assert.Equal(trackLeft, Slot(layout, 1).ValueRight - 30);
+        Assert.Equal(trackLeft, Slot(layout, 4).ValueRight - 30);
+        Assert.Equal(trackLeft, Slot(layout, 6).ValueRight - 50);
+    }
+
+    [Fact]
+    public void Without_sub_labels_number_lines_stay_at_the_cells_column()
+    {
+        var layout = Compile(Config("stacked", "gpu.temp", "fps", "frametime:graph"));
+        Assert.Empty(layout.Statics.Where(s => s.Font == PerfFont.Unit));
+        Assert.Equal(Slot(layout, 0).ValueRight - 30, Slot(layout, 1).ValueRight - 30);
+    }
+
+    [Fact]
+    public void Readouts_hug_their_track_and_a_frame_graph_has_the_bar_track_width()
+    {
+        var layout = Compile(Config("stacked", "gpu.load:bar", "gpu.vram:bar", "frametime:graph"));
+        foreach (var slot in layout.Slots)
+        {
+            Assert.True(slot.LeftAligned);
+            Assert.Equal(slot.ShapeRect.Right + 9, slot.ValueRight);
+        }
+        Assert.Equal(Slot(layout, 0).ShapeRect.Width, Slot(layout, 2).ShapeRect.Width);
+        Assert.Equal(Slot(layout, 0).ShapeRect.Width, layout.FrameGraphWidth);
+    }
+
+    [Fact]
+    public void Hotspot_and_memory_temperatures_carry_a_prefix_and_a_plain_unit()
+    {
+        var layout = Compile(Config("stacked", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock"));
+        var prefixes = layout.Statics.Where(s => s.Kind == PerfStaticKind.Text && s.Font == PerfFont.Unit).Select(s => s.Text).ToArray();
+        Assert.Equal(new[] { "HOT", "MEM" }, prefixes);
+        Assert.Equal("°C", Slot(layout, 1).Unit);
+        Assert.Equal("°C", Slot(layout, 2).Unit);
+        var hot = layout.Statics.Single(s => s.Text == "HOT");
+        Assert.True(hot.X + Measure(PerfFont.Unit, "HOT") < Slot(layout, 1).ValueRight);
+        Assert.True(hot.X >= Slot(layout, 0).UnitLeft);
+    }
+
+    [Fact]
     public void The_clock_sits_on_its_own_unlabeled_line_at_the_cells_column()
     {
         var layout = Compile(Config("stacked", "gpu.temp", "cpu.cores:bar", "system.time"));

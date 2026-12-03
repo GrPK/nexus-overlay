@@ -32,6 +32,9 @@ internal sealed class PerfSlot
     public PerfShape Shape;
     public bool HasText;
     public int ValueRight, ValueTop, UnitLeft, UnitTop;
+    /// <summary>The value starts at <see cref="ValueRight"/> and the unit follows it by <see cref="UnitGap"/>, so a readout hugs its track.</summary>
+    public bool LeftAligned;
+    public int UnitGap;
     public string Unit = "";
     public PerfRect ShapeRect;
     /// <summary>Everything the slot can touch, outline included; the repaint region.</summary>
@@ -64,7 +67,7 @@ internal static class PerfOverlayLayout
     public const int ValueEmPx = 18;
     public const int LabelEmPx = 17;
     public const int UnitEmPx = 10;
-    private const double PlatePad = 6, LabelGap = 10, CellGap = 9, UnitGap = 1, RowGap = 2, BlockGap = 4, ShapeGap = 5, SeparatorGap = 8, TagGap = 6;
+    private const double PlatePad = 6, LabelGap = 10, CellGap = 9, UnitGap = 1, RowGap = 2, BlockGap = 4, PrefixGap = 3, ShapeGap = 5, SeparatorGap = 8, TagGap = 6;
 
     public static int Outline(double scale) => Math.Max(1, (int)Math.Round(scale));
 
@@ -101,6 +104,7 @@ internal static class PerfOverlayLayout
     {
         public readonly List<int> ValueW = new();
         public readonly List<int> UnitW = new();
+        public readonly List<int> PrefixW = new();
         public int[] ValueRight = Array.Empty<int>();
         public int[] UnitLeft = Array.Empty<int>();
     }
@@ -177,7 +181,7 @@ internal static class PerfOverlayLayout
     // ------------------------------------------------------------ stacked
 
     /// <summary>Where shape lines start: shared track column and the widths bar readouts share.</summary>
-    private readonly record struct ShapeCtx(bool UseSub, int SubWidth, int TrackLeft, int BarValueWidth, int BarUnitWidth);
+    private readonly record struct ShapeCtx(bool UseSub, int SubWidth, int TrackLeft);
 
     private const int MaxCellsPerLine = 4;
 
@@ -192,8 +196,9 @@ internal static class PerfOverlayLayout
         }
         var left = x.Pad + x.Ink;
         var cellsLeft = left + (labelWidth > 0 ? labelWidth + x.LabelGap : 0);
-        AssignColumns(x, lines, cellsLeft);
         var sc = ShapeContext(x, lines, cellsLeft);
+        // With sub-labels, values, tracks and graphs all start at one x; without them the cells column is the values column.
+        AssignColumns(x, lines, sc.UseSub ? sc.TrackLeft : cellsLeft);
 
         var right = left;
         var y = x.Pad;
@@ -210,7 +215,7 @@ internal static class PerfOverlayLayout
                 : entry.Metric.IsCores ? Math.Max(x.TextHeight, x.D.SparkH + 2 * x.Ink)
                 : entry.Show == PerfShow.Bar ? Math.Max(x.TextHeight, x.D.BarH + 2 * x.Ink)
                 : x.D.GraphH + 2 * x.Ink;
-            if (!line.Numbers && entry.Metric.IsFrametime) frameLine = line;
+            if (!sc.UseSub && !line.Numbers && entry.Metric.IsFrametime) frameLine = line;
             else right = Math.Max(right, PlaceLine(x, line, sc, cellsLeft, left, 0));
             y += line.Height + x.RowGap;
         }
@@ -239,19 +244,15 @@ internal static class PerfOverlayLayout
         var useSub = false;
         foreach (var line in lines)
             useSub |= !line.Numbers && !line.Entries[0].Metric.IsFrametime;
-        int subW = 0, barVal = 0, barUnit = 0;
-        foreach (var line in lines)
+        var subW = 0;
+        if (useSub)
         {
-            if (line.Numbers) continue;
-            var e = line.Entries[0];
-            if (useSub) subW = Math.Max(subW, x.Measure(PerfFont.Unit, e.Metric.SubLabel));
-            if (e.Show == PerfShow.Bar && !e.Metric.IsCores)
+            foreach (var line in lines)
             {
-                barVal = Math.Max(barVal, x.Measure(PerfFont.Value, e.Template));
-                if (e.Metric.Unit.Length > 0) barUnit = Math.Max(barUnit, x.Measure(PerfFont.Unit, e.Metric.Unit));
+                if (!line.Numbers) subW = Math.Max(subW, x.Measure(PerfFont.Unit, line.Entries[0].Metric.SubLabel));
             }
         }
-        return new ShapeCtx(useSub, subW, cellsLeft + (useSub ? subW + x.Px(ShapeGap) : 0), barVal, barUnit);
+        return new ShapeCtx(useSub, subW, cellsLeft + (useSub ? subW + x.Px(ShapeGap) : 0));
     }
 
     private static int ShapeStart(Entry e, Line line, ShapeCtx sc, int cellsLeft, int left) =>
@@ -324,7 +325,9 @@ internal static class PerfOverlayLayout
                 {
                     set.ValueW.Add(0);
                     set.UnitW.Add(0);
+                    set.PrefixW.Add(0);
                 }
+                if (e.Metric.Prefix.Length > 0) set.PrefixW[k] = Math.Max(set.PrefixW[k], x.Measure(PerfFont.Unit, e.Metric.Prefix) + x.Px(PrefixGap));
                 set.ValueW[k] = Math.Max(set.ValueW[k], x.Measure(PerfFont.Value, e.Template));
                 if (e.Metric.Unit.Length > 0) set.UnitW[k] = Math.Max(set.UnitW[k], x.Measure(PerfFont.Unit, e.Metric.Unit));
             }
@@ -338,7 +341,7 @@ internal static class PerfOverlayLayout
             for (var k = 0; k < n; k++)
             {
                 if (k > 0) px += x.CellGap;
-                set.ValueRight[k] = px + set.ValueW[k];
+                set.ValueRight[k] = px + set.PrefixW[k] + set.ValueW[k];
                 set.UnitLeft[k] = set.ValueRight[k] + x.UnitGap;
                 px = set.ValueRight[k] + (set.UnitW[k] > 0 ? x.UnitGap + set.UnitW[k] : 0);
             }
@@ -368,6 +371,12 @@ internal static class PerfOverlayLayout
                 slot.UnitLeft = set.UnitLeft[k];
                 slot.UnitTop = unitTop;
                 slot.Unit = e.Metric.Unit;
+                if (e.Metric.Prefix.Length > 0)
+                {
+                    var prefixW = x.Measure(PerfFont.Unit, e.Metric.Prefix);
+                    x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Unit, e.Metric.Prefix,
+                        set.ValueRight[k] - set.ValueW[k] - x.Px(PrefixGap) - prefixW, baseline - x.Unit.Ascent, default));
+                }
                 var end = set.ValueRight[k] + (set.UnitW[k] > 0 ? x.UnitGap + set.UnitW[k] : 0);
                 slot.Ink = new PerfRect(set.ValueRight[k] - set.ValueW[k] - x.Ink, line.Top, end + x.Ink, line.Top + line.Height);
                 right = Math.Max(right, end);
@@ -393,7 +402,7 @@ internal static class PerfOverlayLayout
         }
 
         var isBar = entry.Show == PerfShow.Bar;
-        var shapeW = isBar ? x.D.BarW : frameWidth > 0 ? frameWidth : x.D.GraphW;
+        var shapeW = isBar || sc.UseSub ? x.D.BarW : frameWidth > 0 ? frameWidth : x.D.GraphW;
         var shapeH = isBar ? x.D.BarH : x.D.GraphH;
         var top = line.Top + (line.Height - shapeH) / 2;
         var rect = new PerfRect(start, top, start + shapeW, top + shapeH);
@@ -401,15 +410,27 @@ internal static class PerfOverlayLayout
         s.ShapeRect = rect;
         if (isBar) x.Statics.Add(new PerfStatic(PerfStaticKind.Track, PerfFont.Value, "", 0, 0, rect));
         if (entry.Metric.IsFrametime) x.FrameGraphWidth = shapeW;
-        var valueW = isBar ? sc.BarValueWidth : x.Measure(PerfFont.Value, entry.Template);
-        var unitW = isBar ? sc.BarUnitWidth : entry.Metric.Unit.Length > 0 ? x.Measure(PerfFont.Unit, entry.Metric.Unit) : 0;
+        var valueW = x.Measure(PerfFont.Value, entry.Template);
+        var unitW = entry.Metric.Unit.Length > 0 ? x.Measure(PerfFont.Unit, entry.Metric.Unit) : 0;
         s.HasText = true;
-        s.ValueRight = rect.Right + x.CellGap + valueW;
-        s.ValueTop = valueTop;
-        s.UnitLeft = s.ValueRight + x.UnitGap;
-        s.UnitTop = unitTop;
         s.Unit = entry.Metric.Unit;
-        var textEnd = s.ValueRight + (unitW > 0 ? x.UnitGap + unitW : 0);
+        s.UnitTop = unitTop;
+        s.ValueTop = valueTop;
+        int textEnd;
+        if (sc.UseSub)
+        {
+            // The readout hugs the track's end, so readouts of equal-width tracks line up.
+            s.LeftAligned = true;
+            s.UnitGap = x.UnitGap;
+            s.ValueRight = rect.Right + x.CellGap;
+            textEnd = s.ValueRight + valueW + (unitW > 0 ? x.UnitGap + unitW : 0);
+        }
+        else
+        {
+            s.ValueRight = rect.Right + x.CellGap + valueW;
+            s.UnitLeft = s.ValueRight + x.UnitGap;
+            textEnd = s.ValueRight + (unitW > 0 ? x.UnitGap + unitW : 0);
+        }
         s.Ink = new PerfRect(rect.Left - x.Ink, line.Top, textEnd + x.Ink, line.Top + line.Height);
         x.Slots.Add(s);
         return textEnd;
@@ -505,6 +526,11 @@ internal static class PerfOverlayLayout
                 if (isBar) x.Statics.Add(new PerfStatic(PerfStaticKind.Track, PerfFont.Value, "", 0, 0, shape));
                 if (e.Metric.IsFrametime) x.FrameGraphWidth = w;
                 cx = shape.Right + x.Px(ShapeGap);
+            }
+            if (e.Metric.Prefix.Length > 0)
+            {
+                x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Unit, e.Metric.Prefix, cx, valueTop + x.Value.InternalLeading + x.Value.CapHeight - x.Unit.Ascent, default));
+                cx += x.Measure(PerfFont.Unit, e.Metric.Prefix) + x.Px(PrefixGap);
             }
             var valueW = x.Measure(PerfFont.Value, e.Template);
             var unitW = e.Metric.Unit.Length > 0 ? x.Measure(PerfFont.Unit, e.Metric.Unit) : 0;

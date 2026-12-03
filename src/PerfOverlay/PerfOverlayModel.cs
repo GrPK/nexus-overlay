@@ -19,7 +19,7 @@ internal enum PerfLevel { Ok, Warn, Critical }
 internal enum PerfValueFormat { Whole, Percent, Tenths, Time }
 
 /// <summary>What the overlay knows about one catalog metric: where it groups, its unit, and the widest text its column reserves.</summary>
-internal sealed record PerfMetricInfo(string Id, PerfGroup Group, string ColumnKey, string Unit, string Template, PerfValueFormat Format, string SubLabel = "")
+internal sealed record PerfMetricInfo(string Id, PerfGroup Group, string ColumnKey, string Unit, string Template, PerfValueFormat Format, string SubLabel = "", string Prefix = "")
 {
     public bool IsFrametime => Id == PerfMetrics.FrametimeId;
     public bool IsCores => Id == PerfMetrics.CoresId;
@@ -41,8 +41,8 @@ internal static class PerfMetrics
         new(FrametimeId, PerfGroup.Fps, "frametime", "ms", "99.9", PerfValueFormat.Tenths, "FRAME"),
         new("gpu.load", PerfGroup.Gpu, "load", "%", "100", PerfValueFormat.Percent, "LOAD"),
         new("gpu.temp", PerfGroup.Gpu, "temp", "°C", "100", PerfValueFormat.Whole, "TEMP"),
-        new("gpu.hotspot", PerfGroup.Gpu, "hotspot", "°C HOT", "100", PerfValueFormat.Whole),
-        new("gpu.memtemp", PerfGroup.Gpu, "memtemp", "°C MEM", "100", PerfValueFormat.Whole),
+        new("gpu.hotspot", PerfGroup.Gpu, "hotspot", "°C", "100", PerfValueFormat.Whole, "", "HOT"),
+        new("gpu.memtemp", PerfGroup.Gpu, "memtemp", "°C", "100", PerfValueFormat.Whole, "", "MEM"),
         new("gpu.clock", PerfGroup.Gpu, "clock", "MHz", "9999", PerfValueFormat.Whole),
         new("gpu.power", PerfGroup.Gpu, "power", "W", "99.9", PerfValueFormat.Tenths, "PWR"),
         new("gpu.vram", PerfGroup.Gpu, "vram", "MB", "99999", PerfValueFormat.Whole, "VRAM"),

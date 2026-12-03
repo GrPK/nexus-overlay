@@ -115,8 +115,11 @@ internal sealed unsafe class PerfPainter
         if (slot.HasText && rt.Text.Length > 0)
         {
             var text = rt.Text;
-            DrawText(px, w, clip, PerfFont.Value, text, slot.ValueRight - Atlas.Measure(PerfFont.Value, text), slot.ValueTop, color, outline);
-            if (slot.Unit.Length > 0) DrawText(px, w, clip, PerfFont.Unit, slot.Unit, slot.UnitLeft, slot.UnitTop, color, outline);
+            var textW = Atlas.Measure(PerfFont.Value, text);
+            var valueX = slot.LeftAligned ? slot.ValueRight : slot.ValueRight - textW;
+            DrawText(px, w, clip, PerfFont.Value, text, valueX, slot.ValueTop, color, outline);
+            var unitX = slot.LeftAligned ? valueX + textW + slot.UnitGap : slot.UnitLeft;
+            if (slot.Unit.Length > 0) DrawText(px, w, clip, PerfFont.Unit, slot.Unit, unitX, slot.UnitTop, color, outline);
         }
         switch (slot.Shape)
         {
