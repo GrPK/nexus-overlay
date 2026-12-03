@@ -238,8 +238,26 @@ internal static class PerfFormat
         return n;
     }
 
-    /// <summary>"HH:mm".</summary>
+    public delegate int TimeWriter(DateTime local, Span<char> dest);
+
+    /// <summary>The user's short time format, set by the window on Windows; null falls back to HH:mm.</summary>
+    public static TimeWriter? SystemTime { get; set; }
+
+    /// <summary>The widest text the clock prints, so its column never moves; a 12-hour format reserves room for the suffix.</summary>
+    public static string ClockTemplate { get; set; } = "00:00";
+
     public static int Time(DateTime local, Span<char> dest)
+    {
+        if (SystemTime is { } writer)
+        {
+            var n = writer(local, dest);
+            if (n > 0) return n;
+        }
+        return FixedTime(local, dest);
+    }
+
+    /// <summary>"HH:mm".</summary>
+    public static int FixedTime(DateTime local, Span<char> dest)
     {
         if (dest.Length < 5) return 0;
         dest[0] = (char)('0' + local.Hour / 10);
@@ -278,6 +296,7 @@ internal sealed class PerfItemRuntime
     private int _coreCount;
     private int _frameCount;
     private float _frameMedian;
+    private long _clockMinute = -1;
 
     public bool Present { get; private set; }
     public PerfLevel Level { get; private set; }
@@ -318,7 +337,18 @@ internal sealed class PerfItemRuntime
 
         if (metric.IsClock)
         {
-            length = PerfFormat.Time(now, buffer);
+            // Formatted once a minute; between minutes the drawn text is reused.
+            var minute = now.Ticks / TimeSpan.TicksPerMinute;
+            if (minute == _clockMinute && _textLength > 0)
+            {
+                _text.AsSpan(0, _textLength).CopyTo(buffer);
+                length = _textLength;
+            }
+            else
+            {
+                length = PerfFormat.Time(now, buffer);
+                _clockMinute = minute;
+            }
             present = true;
         }
         else if (reading?.V is { } v && double.IsFinite(v))
@@ -406,6 +436,7 @@ internal sealed class PerfItemRuntime
         _textLength = 0;
         _coreCount = 0;
         _frameCount = 0;
+        _clockMinute = -1;
         Present = false;
         Changed = true;
     }

@@ -121,7 +121,7 @@ public class PerfOverlayModelTests
     public void Time_is_hours_and_minutes()
     {
         Span<char> buffer = stackalloc char[PerfFormat.MaxChars];
-        Assert.Equal("07:05", new string(buffer[..PerfFormat.Time(new DateTime(2026, 1, 1, 7, 5, 59), buffer)]));
+        Assert.Equal("07:05", new string(buffer[..PerfFormat.FixedTime(new DateTime(2026, 1, 1, 7, 5, 59), buffer)]));
     }
 
     [Fact]
@@ -199,6 +199,29 @@ public class PerfOverlayModelTests
         Assert.False(rt.Apply(item, null, null, Now.AddSeconds(30)));
         Assert.True(rt.Apply(item, null, null, Now.AddMinutes(1)));
         Assert.Equal("12:01", rt.Text.ToString());
+    }
+
+    [Fact]
+    public void The_clock_uses_the_installed_formatter_and_reformats_only_when_the_minute_changes()
+    {
+        var calls = 0;
+        PerfFormat.SystemTime = (t, dest) => { calls++; "9:05 PM".AsSpan().CopyTo(dest); return 7; };
+        try
+        {
+            var rt = new PerfItemRuntime();
+            var item = Item("system.time");
+            rt.Apply(item, null, null, Now);
+            rt.Apply(item, null, null, Now.AddSeconds(20));
+            rt.Apply(item, null, null, Now.AddSeconds(40));
+            Assert.Equal(1, calls);
+            Assert.Equal("9:05 PM", rt.Text.ToString());
+            rt.Apply(item, null, null, Now.AddMinutes(1));
+            Assert.Equal(2, calls);
+        }
+        finally
+        {
+            PerfFormat.SystemTime = null;
+        }
     }
 
     [Fact]

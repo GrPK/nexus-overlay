@@ -83,7 +83,7 @@ internal static class PerfOverlayLayout
         public PerfItemConfig Config = null!;
         public PerfMetricInfo Metric = null!;
         public bool Widen;
-        public string Template => Widen ? Metric.Template + "9" : Metric.Template;
+        public string Template => Metric.IsClock ? PerfFormat.ClockTemplate : Widen ? Metric.Template + "9" : Metric.Template;
         public PerfShow Show => Config.Show;
     }
 

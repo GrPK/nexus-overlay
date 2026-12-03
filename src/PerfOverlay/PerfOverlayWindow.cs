@@ -101,6 +101,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private bool Create()
     {
         var ex = (uint)(Native.WS_EX_TOPMOST | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW | WsExLayered | WsExTransparent);
+        InstallClockFormat();
         _hwnd = Win32Window.Create(ClassName, "Nexus Performance Overlay", Native.WS_POPUP, ex, 0, 0, 1, 1, this);
         _current = this;
         var config = _controller.Attach(_hwnd);
@@ -112,6 +113,42 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         Log.Info($"perf-overlay: window 0x{_hwnd:X} hook=0x{_hook:X}");
         return true;
     }
+
+    // The clock follows the user's short time format without seconds; probing both halves of the day sizes a 12-hour suffix.
+    private static void InstallClockFormat()
+    {
+        PerfFormat.SystemTime = WriteUserTime;
+        Span<char> a = stackalloc char[PerfFormat.MaxChars];
+        Span<char> b = stackalloc char[PerfFormat.MaxChars];
+        var na = WriteUserTime(new DateTime(2000, 1, 1, 11, 59, 0), a);
+        var nb = WriteUserTime(new DateTime(2000, 1, 1, 23, 59, 0), b);
+        if (na <= 0 || nb <= 0)
+        {
+            PerfFormat.SystemTime = null;
+            return;
+        }
+        PerfFormat.ClockTemplate = new string(nb >= na ? b[..nb] : a[..na]);
+    }
+
+    private static int WriteUserTime(DateTime local, Span<char> dest)
+    {
+        const uint TimeNoSeconds = 0x2;
+        var t = new SYSTEMTIME { wYear = (ushort)local.Year, wMonth = (ushort)local.Month, wDay = (ushort)local.Day, wHour = (ushort)local.Hour, wMinute = (ushort)local.Minute };
+        fixed (char* p = dest)
+        {
+            var n = GetTimeFormatEx(null, TimeNoSeconds, &t, null, p, dest.Length);
+            return n > 0 ? n - 1 : 0;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SYSTEMTIME
+    {
+        public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetTimeFormatEx(string? locale, uint flags, SYSTEMTIME* time, string? format, char* buffer, int length);
 
     private void Teardown()
     {
