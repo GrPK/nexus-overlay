@@ -15,184 +15,530 @@ internal readonly record struct PerfRect(int Left, int Top, int Right, int Botto
 {
     public int Width => Right - Left;
     public int Height => Bottom - Top;
+    public bool Intersects(PerfRect o) => Left < o.Right && o.Left < Right && Top < o.Bottom && o.Top < Bottom;
+    public PerfRect Union(PerfRect o) => new(Math.Min(Left, o.Left), Math.Min(Top, o.Top), Math.Max(Right, o.Right), Math.Max(Bottom, o.Bottom));
 }
 
-/// <summary>Where one cell draws: the value right-aligned to ValueRight, the unit raised to the value's cap top.</summary>
-internal readonly record struct PerfCellPlace(int ValueRight, int ValueTop, int UnitLeft, int UnitTop);
+internal enum PerfShape { None, Bar, Sparkline, FrameGraph, Cores }
 
-internal sealed record PerfRowPlace(int Top, int Bottom, int LabelLeft, int LabelTop, PerfCellPlace[] Cells, PerfRect Graph);
+/// <summary>
+/// One drawn item in its place. Geometry never changes after compile; only the item's runtime values do.
+/// A slot with text draws a value right-aligned to <see cref="ValueRight"/> and its unit at <see cref="UnitLeft"/>.
+/// </summary>
+internal sealed class PerfSlot
+{
+    public int ItemIndex;
+    public PerfItemConfig Item = null!;
+    public PerfShape Shape;
+    public bool HasText;
+    public int ValueRight, ValueTop, UnitLeft, UnitTop;
+    public string Unit = "";
+    public PerfRect ShapeRect;
+    /// <summary>Everything the slot can touch, outline included; the repaint region.</summary>
+    public PerfRect Ink;
+    /// <summary>Other slots whose Ink overlaps this one's; they repaint together.</summary>
+    public int[] Neighbors = Array.Empty<int>();
+}
 
-/// <summary>Pixel geometry of one frame; window bounds hug the drawn content.</summary>
-internal sealed record PerfOverlayLayout(int Width, int Height, int OutlineRadius, int LineThickness, PerfRowPlace[] Rows)
+internal enum PerfStaticKind { Text, Separator, Track }
+
+/// <summary>Drawn once per compile into the base buffer: group tags, separators and bar tracks.</summary>
+internal readonly record struct PerfStatic(PerfStaticKind Kind, PerfFont Font, string Text, int X, int Y, PerfRect Rect);
+
+/// <summary>Which items have readings (and which need a wider column); a change recompiles the layout.</summary>
+internal readonly record struct PerfLayoutKey(ulong Present, ulong Widen, int Cores);
+
+/// <summary>Pixel geometry of one config: the window bounds hug the content.</summary>
+internal sealed class PerfCompiledLayout
+{
+    public int Width, Height, OutlineRadius, LineThickness;
+    public PerfSlot[] Slots = Array.Empty<PerfSlot>();
+    public PerfStatic[] Statics = Array.Empty<PerfStatic>();
+    /// <summary>Width of the frame-time graph, 0 without one; the fetch asks for this many frames.</summary>
+    public int FrameGraphWidth;
+}
+
+internal static class PerfOverlayLayout
 {
     /// <summary>Base sizes at 100 % and 96 DPI.</summary>
     public const int ValueEmPx = 18;
     public const int LabelEmPx = 17;
     public const int UnitEmPx = 10;
-    private const double PlatePad = 6, LabelGap = 10, CellGap = 9, UnitGap = 1, RowGap = 2, GraphHeight = 26, MinGraphWidth = 140;
+    private const double PlatePad = 6, LabelGap = 10, CellGap = 9, UnitGap = 1, RowGap = 2, ShapeGap = 5, SeparatorGap = 8, TagGap = 6;
 
     public static int Outline(double scale) => Math.Max(1, (int)Math.Round(scale));
 
-    /// <summary>Width of the frame-time graph, 0 without one.</summary>
-    public int GraphWidth
+    private readonly record struct Dims(int GraphW, int GraphH, int BarW, int BarH, int SparkW, int SparkH, int StripBarW, int StripBarH);
+
+    private static Dims DimsFor(PerfGraphSize size) => size switch
     {
-        get
+        PerfGraphSize.Small => new Dims(100, 18, 80, 6, 40, 14, 36, 5),
+        PerfGraphSize.Large => new Dims(220, 40, 170, 12, 80, 24, 70, 9),
+        _ => new Dims(140, 26, 110, 8, 56, 18, 50, 7),
+    };
+
+    private sealed class Entry
+    {
+        public int Item;
+        public PerfItemConfig Config = null!;
+        public PerfMetricInfo Metric = null!;
+        public bool Widen;
+        public string Template => Widen ? Metric.Template + "9" : Metric.Template;
+        public PerfShow Show => Config.Show;
+    }
+
+    private sealed class Line
+    {
+        public PerfGroup Group;
+        public bool Numbers;
+        public bool Labeled;
+        public readonly List<Entry> Entries = new();
+        public ColumnSet? Columns;
+        public int Top, Height;
+    }
+
+    private sealed class ColumnSet
+    {
+        public List<string> Keys = new();
+        public int[] ValueW = Array.Empty<int>();
+        public int[] UnitW = Array.Empty<int>();
+        public int[] ValueRight = Array.Empty<int>();
+        public int[] UnitLeft = Array.Empty<int>();
+    }
+
+    public static PerfCompiledLayout Compile(PerfOverlayConfig c, ReadOnlySpan<bool> present, ReadOnlySpan<bool> widen, int coreCount,
+        double scale, Func<PerfFont, string, int> measure, Func<PerfFont, PerfFontMetrics> metrics)
+    {
+        var entries = new List<Entry>();
+        for (var i = 0; i < c.Items.Length; i++)
         {
-            foreach (var row in Rows) if (row.Graph.Width > 0) return row.Graph.Width;
-            return 0;
+            var cfg = c.Items[i];
+            if (cfg.Metric is null || i >= present.Length || !present[i]) continue;
+            entries.Add(new Entry { Item = i, Config = cfg, Metric = cfg.Metric, Widen = i < widen.Length && widen[i] });
+        }
+        var ctx = new Ctx(c, scale, measure, metrics, coreCount);
+        return c.Layout == PerfLayoutKind.Strip ? Strip(ctx, entries) : Stacked(ctx, entries);
+    }
+
+    private sealed class Ctx
+    {
+        public readonly PerfOverlayConfig Config;
+        public readonly double Scale;
+        public readonly Func<PerfFont, string, int> Measure;
+        public readonly PerfFontMetrics Value, Label, Unit;
+        public readonly int R, Ink, Pad, LabelGap, CellGap, UnitGap, RowGap, TextHeight, CoreCount;
+        public readonly Dims D;
+        public readonly List<PerfSlot> Slots = new();
+        public readonly List<PerfStatic> Statics = new();
+        public int FrameGraphWidth;
+
+        public Ctx(PerfOverlayConfig config, double scale, Func<PerfFont, string, int> measure, Func<PerfFont, PerfFontMetrics> metrics, int coreCount)
+        {
+            Config = config;
+            Scale = scale;
+            Measure = measure;
+            Value = metrics(PerfFont.Value);
+            Label = metrics(PerfFont.Label);
+            Unit = metrics(PerfFont.Unit);
+            R = config.Outline ? Outline(scale) : 0;
+            Ink = config.Outline ? R + 1 : 0;
+            Pad = config.Plate ? Px(PlatePad) : 0;
+            LabelGap = Px(PerfOverlayLayout.LabelGap);
+            CellGap = Px(PerfOverlayLayout.CellGap);
+            UnitGap = Math.Max(1, Px(PerfOverlayLayout.UnitGap));
+            RowGap = Px(PerfOverlayLayout.RowGap);
+            TextHeight = Value.CapHeight + 2 * Ink;
+            CoreCount = coreCount;
+            var d = DimsFor(config.GraphSize);
+            D = new Dims(Px(d.GraphW), Px(d.GraphH), Px(d.BarW), Px(d.BarH), Px(d.SparkW), Px(d.SparkH), Px(d.StripBarW), Px(d.StripBarH));
+        }
+
+        public int Px(double v) => (int)Math.Round(v * Scale);
+        public int CoreBarW => Math.Max(2, Px(3));
+        public int CoreGap => Math.Max(1, Px(1));
+        public int CoresWidth => Math.Max(1, CoreCount) * (CoreBarW + CoreGap) - CoreGap;
+    }
+
+    // ------------------------------------------------------------ stacked
+
+    private static PerfCompiledLayout Stacked(Ctx x, List<Entry> entries)
+    {
+        var lines = BuildLines(entries);
+        var labelWidth = 0;
+        foreach (var line in lines)
+        {
+            if (!line.Labeled) continue;
+            labelWidth = Math.Max(labelWidth, x.Measure(PerfFont.Label, PerfMetrics.GroupLabel(line.Group)));
+        }
+        var left = x.Pad + x.Ink;
+        var cellsLeft = left + (labelWidth > 0 ? labelWidth + x.LabelGap : 0);
+        AssignColumns(x, lines, cellsLeft);
+
+        var right = left;
+        var y = x.Pad;
+        Line? frameLine = null;
+        foreach (var line in lines)
+        {
+            line.Top = y;
+            var entry = line.Entries[0];
+            var isFrame = !line.Numbers && entry.Metric.IsFrametime;
+            line.Height = line.Numbers || entry.Show == PerfShow.Bar ? x.TextHeight : x.D.GraphH + 2 * x.Ink;
+            if (isFrame)
+            {
+                frameLine = line;
+            }
+            else
+            {
+                right = Math.Max(right, PlaceLine(x, line, cellsLeft, left, 0));
+            }
+            y += line.Height + x.RowGap;
+        }
+        if (frameLine is not null)
+        {
+            var textW = x.Measure(PerfFont.Value, frameLine.Entries[0].Template);
+            var unitW = x.Measure(PerfFont.Unit, frameLine.Entries[0].Metric.Unit);
+            var span = right - left - x.CellGap - textW - x.UnitGap - unitW;
+            right = Math.Max(right, PlaceLine(x, frameLine, cellsLeft, left, Math.Max(x.D.GraphW, span)));
+        }
+
+        // Labels sit on the baseline of the line's text.
+        foreach (var line in lines)
+        {
+            if (!line.Labeled) continue;
+            var text = PerfMetrics.GroupLabel(line.Group);
+            var baseline = BaselineOf(x, line);
+            x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Label, text, left, baseline - x.Label.Ascent, default));
+        }
+
+        if (lines.Count > 0) y -= x.RowGap;
+        return Finish(x, right + x.Ink + x.Pad, y + x.Pad);
+    }
+
+    private static List<Line> BuildLines(List<Entry> entries)
+    {
+        var lines = new List<Line>();
+        Line? numbers = null;
+        PerfGroup? group = null;
+        foreach (var e in entries)
+        {
+            var newBlock = group != e.Metric.Group;
+            group = e.Metric.Group;
+            if (newBlock) numbers = null;
+            Line line;
+            if (e.Show == PerfShow.Number)
+            {
+                if (numbers is null)
+                {
+                    numbers = new Line { Group = e.Metric.Group, Numbers = true };
+                    lines.Add(numbers);
+                    if (newBlock) numbers.Labeled = PerfMetrics.GroupLabel(e.Metric.Group).Length > 0;
+                }
+                line = numbers;
+            }
+            else
+            {
+                numbers = null;
+                line = new Line { Group = e.Metric.Group };
+                lines.Add(line);
+                if (newBlock) line.Labeled = PerfMetrics.GroupLabel(e.Metric.Group).Length > 0;
+            }
+            line.Entries.Add(e);
+        }
+        return lines;
+    }
+
+    // GPU and CPU number lines share columns by metric key while their orders agree; any other line lays out alone.
+    private static void AssignColumns(Ctx x, List<Line> lines, int cellsLeft)
+    {
+        var shared = new ColumnSet();
+        var sets = new List<ColumnSet> { shared };
+        foreach (var line in lines)
+        {
+            if (!line.Numbers) continue;
+            if (line.Group is PerfGroup.Gpu or PerfGroup.Cpu && TryAlign(shared, line))
+            {
+                line.Columns = shared;
+                continue;
+            }
+            var own = new ColumnSet();
+            foreach (var e in line.Entries) own.Keys.Add(e.Metric.ColumnKey);
+            line.Columns = own;
+            sets.Add(own);
+        }
+        foreach (var set in sets)
+        {
+            var n = set.Keys.Count;
+            set.ValueW = new int[n];
+            set.UnitW = new int[n];
+            set.ValueRight = new int[n];
+            set.UnitLeft = new int[n];
+        }
+        foreach (var line in lines)
+        {
+            if (!line.Numbers) continue;
+            foreach (var e in line.Entries)
+            {
+                var k = line.Columns!.Keys.IndexOf(e.Metric.ColumnKey);
+                line.Columns.ValueW[k] = Math.Max(line.Columns.ValueW[k], x.Measure(PerfFont.Value, e.Template));
+                if (e.Metric.Unit.Length > 0) line.Columns.UnitW[k] = Math.Max(line.Columns.UnitW[k], x.Measure(PerfFont.Unit, e.Metric.Unit));
+            }
+        }
+        foreach (var set in sets)
+        {
+            var px = cellsLeft;
+            for (var k = 0; k < set.Keys.Count; k++)
+            {
+                if (k > 0) px += x.CellGap;
+                set.ValueRight[k] = px + set.ValueW[k];
+                set.UnitLeft[k] = set.ValueRight[k] + x.UnitGap;
+                px = set.ValueRight[k] + (set.UnitW[k] > 0 ? x.UnitGap + set.UnitW[k] : 0);
+            }
         }
     }
 
-    /// <summary>Same pixel positions for every row and cell, so unchanged rows can keep their pixels.</summary>
-    public static bool SameGeometry(PerfOverlayLayout? a, PerfOverlayLayout? b)
+    private static bool TryAlign(ColumnSet set, Line line)
     {
-        if (a is null || b is null) return false;
-        if (a.Width != b.Width || a.Height != b.Height || a.OutlineRadius != b.OutlineRadius
-            || a.LineThickness != b.LineThickness || a.Rows.Length != b.Rows.Length) return false;
-        for (var i = 0; i < a.Rows.Length; i++)
+        var keys = new List<string>(set.Keys);
+        var p = 0;
+        foreach (var e in line.Entries)
         {
-            var x = a.Rows[i];
-            var y = b.Rows[i];
-            if (x.Top != y.Top || x.Bottom != y.Bottom || x.LabelLeft != y.LabelLeft || x.LabelTop != y.LabelTop
-                || x.Graph != y.Graph || !x.Cells.AsSpan().SequenceEqual(y.Cells)) return false;
+            var found = keys.IndexOf(e.Metric.ColumnKey);
+            if (found >= 0)
+            {
+                if (found < p) return false;
+                p = found + 1;
+            }
+            else
+            {
+                keys.Insert(p++, e.Metric.ColumnKey);
+            }
         }
+        set.Keys = keys;
         return true;
     }
 
-    public static PerfOverlayLayout Compute(PerfOverlayFrame frame, double scale, bool plate,
-        Func<PerfFont, string, int> measure, Func<PerfFont, PerfFontMetrics> metrics)
+    private static int BaselineOf(Ctx x, Line line)
     {
-        int Px(double v) => (int)Math.Round(v * scale);
-        var r = Outline(scale);
-        var ink = r + 1;
-        var pad = plate ? Px(PlatePad) : 0;
-        var labelGap = Px(LabelGap);
-        var cellGap = Px(CellGap);
-        var unitGap = Math.Max(1, Px(UnitGap));
-        var rowGap = Px(RowGap);
-        var value = metrics(PerfFont.Value);
-        var label = metrics(PerfFont.Label);
-        var unit = metrics(PerfFont.Unit);
-        var textHeight = value.CapHeight + 2 * ink;
+        if (line.Numbers || line.Entries[0].Show == PerfShow.Bar) return line.Top + x.Ink + x.Value.CapHeight;
+        return line.Top + x.Ink + (x.D.GraphH - x.Value.CapHeight) / 2 + x.Value.CapHeight;
+    }
 
-        var labelWidth = 0;
-        foreach (var row in frame.Rows)
-            if (row.Label.Length > 0) labelWidth = Math.Max(labelWidth, measure(PerfFont.Label, row.Label));
-        var left = pad + ink;
-        var cellsLeft = left + (labelWidth > 0 ? labelWidth + labelGap : 0);
-
-        // GPU and CPU share columns; every other row lays its cells out on its own.
-        var device = new List<PerfRowView>();
-        foreach (var row in frame.Rows)
-            if (row.Row is PerfRow.Gpu or PerfRow.Cpu) device.Add(row);
-        var deviceColumns = Columns(device, measure);
-
-        var places = new PerfRowPlace?[frame.Rows.Count];
+    /// <summary>Adds the slots of one line and returns its right edge. <paramref name="frameWidth"/> sets the frame-time graph's width.</summary>
+    private static int PlaceLine(Ctx x, Line line, int cellsLeft, int left, int frameWidth)
+    {
         var right = left;
-        var y = pad;
-        PerfRowView? graphRow = null;
-        var graphIndex = -1;
-        for (var i = 0; i < frame.Rows.Count; i++)
+        var valueTop = line.Top + x.Ink - x.Value.InternalLeading;
+        var unitTop = line.Top + x.Ink - x.Unit.InternalLeading;
+        if (line.Numbers)
         {
-            var row = frame.Rows[i];
-            if (row.Row == PerfRow.Frametime)
+            foreach (var e in line.Entries)
             {
-                graphRow = row;
-                graphIndex = i;
-                continue;
+                var k = line.Columns!.Keys.IndexOf(e.Metric.ColumnKey);
+                var set = line.Columns;
+                var slot = NewSlot(e, PerfShape.None);
+                slot.HasText = true;
+                slot.ValueRight = set.ValueRight[k];
+                slot.ValueTop = valueTop;
+                slot.UnitLeft = set.UnitLeft[k];
+                slot.UnitTop = unitTop;
+                slot.Unit = e.Metric.Unit;
+                var end = set.ValueRight[k] + (set.UnitW[k] > 0 ? x.UnitGap + set.UnitW[k] : 0);
+                slot.Ink = new PerfRect(set.ValueRight[k] - set.ValueW[k] - x.Ink, line.Top, end + x.Ink, line.Top + line.Height);
+                right = Math.Max(right, end);
+                x.Slots.Add(slot);
             }
-            var columns = row.Row is PerfRow.Gpu or PerfRow.Cpu ? deviceColumns : Columns(new[] { row }, measure);
-            var valueTop = y + ink - value.InternalLeading;
-            var cells = PlaceCells(columns, cellsLeft, cellGap, unitGap, valueTop, y + ink - unit.InternalLeading, out var rowRight);
-            right = Math.Max(right, rowRight);
-            places[i] = new PerfRowPlace(y, y + textHeight, left, y + ink + value.CapHeight - label.Ascent, cells, default);
-            y += textHeight + rowGap;
+            return right;
         }
 
-        if (graphRow is not null)
+        var entry = line.Entries[0];
+        var start = entry.Metric.IsFrametime ? left : cellsLeft;
+        if (entry.Metric.IsCores)
         {
-            var columns = Columns(new[] { graphRow }, measure);
-            var msWidth = columns[0].ValueWidth + unitGap + columns[0].UnitWidth;
-            var graphHeight = Px(GraphHeight);
-            var graphWidth = Math.Max(Px(MinGraphWidth), right - left - cellGap - msWidth);
-            var graph = new PerfRect(left, y + ink, left + graphWidth, y + ink + graphHeight);
-            var valueTop = graph.Top + (graphHeight - value.CapHeight) / 2 - value.InternalLeading;
-            var unitTop = valueTop + value.InternalLeading - unit.InternalLeading;
-            var cells = PlaceCells(columns, graph.Right + cellGap, cellGap, unitGap, valueTop, unitTop, out var rowRight);
-            right = Math.Max(right, rowRight);
-            // Rows above stop where they stop; the graph row moves past them when it is wider.
-            places[graphIndex] = new PerfRowPlace(y, y + graphHeight + 2 * ink, left, 0, cells, graph);
-            y += graphHeight + 2 * ink + rowGap;
+            var shape = new PerfRect(start, line.Top + x.Ink, start + x.CoresWidth, line.Top + x.Ink + x.D.GraphH);
+            var slot = NewSlot(entry, PerfShape.Cores);
+            slot.ShapeRect = shape;
+            slot.Ink = Inflate(shape, x.Ink);
+            AddCoreTracks(x, shape);
+            x.Slots.Add(slot);
+            return shape.Right;
         }
 
-        if (frame.Rows.Count > 0) y -= rowGap;
-        var width = right + ink + pad;
-        var height = y + pad;
-        var rows = new PerfRowPlace[frame.Rows.Count];
-        for (var i = 0; i < rows.Length; i++) rows[i] = places[i]!;
-        return new PerfOverlayLayout(Math.Max(1, width), Math.Max(1, height), r, Math.Max(1, Px(1.25)), rows);
+        var isBar = entry.Show == PerfShow.Bar;
+        var shapeW = isBar ? x.D.BarW : frameWidth > 0 ? frameWidth : x.D.GraphW;
+        var shapeH = isBar ? x.D.BarH : x.D.GraphH;
+        var top = isBar ? line.Top + (line.Height - shapeH) / 2 : line.Top + x.Ink;
+        var rect = new PerfRect(start, top, start + shapeW, top + shapeH);
+        var s = NewSlot(entry, isBar ? PerfShape.Bar : entry.Metric.IsFrametime ? PerfShape.FrameGraph : PerfShape.Sparkline);
+        s.ShapeRect = rect;
+        if (isBar) x.Statics.Add(new PerfStatic(PerfStaticKind.Track, PerfFont.Value, "", 0, 0, rect));
+        if (entry.Metric.IsFrametime) x.FrameGraphWidth = shapeW;
+        var textLeft = rect.Right + x.CellGap;
+        var valueW = x.Measure(PerfFont.Value, entry.Template);
+        var unitW = entry.Metric.Unit.Length > 0 ? x.Measure(PerfFont.Unit, entry.Metric.Unit) : 0;
+        var textValueTop = isBar ? valueTop : rect.Top + (shapeH - x.Value.CapHeight) / 2 - x.Value.InternalLeading;
+        s.HasText = true;
+        s.ValueRight = textLeft + valueW;
+        s.ValueTop = textValueTop;
+        s.UnitLeft = s.ValueRight + x.UnitGap;
+        s.UnitTop = textValueTop + x.Value.InternalLeading - x.Unit.InternalLeading;
+        s.Unit = entry.Metric.Unit;
+        var textEnd = s.ValueRight + (unitW > 0 ? x.UnitGap + unitW : 0);
+        s.Ink = new PerfRect(rect.Left - x.Ink, line.Top, textEnd + x.Ink, line.Top + line.Height);
+        x.Slots.Add(s);
+        return textEnd;
     }
 
-    private readonly record struct Column(bool Present, int ValueWidth, int UnitWidth);
+    private static PerfSlot NewSlot(Entry e, PerfShape shape) => new() { ItemIndex = e.Item, Item = e.Config, Shape = shape };
 
-    // A column is present when any of its rows has a reading; the value width reserves the template so digits do not shift.
-    private static Column[] Columns(IReadOnlyList<PerfRowView> rows, Func<PerfFont, string, int> measure)
+    private static PerfRect Inflate(PerfRect r, int by) => new(r.Left - by, r.Top - by, r.Right + by, r.Bottom + by);
+
+    private static void AddCoreTracks(Ctx x, PerfRect shape)
     {
-        var count = 0;
-        foreach (var row in rows) count = Math.Max(count, row.Cells.Length);
-        var columns = new Column[count];
-        for (var k = 0; k < count; k++)
+        var px = shape.Left;
+        for (var i = 0; i < x.CoreCount; i++)
         {
-            var present = false;
-            var valueWidth = 0;
-            var unitWidth = 0;
-            foreach (var row in rows)
-            {
-                if (k >= row.Cells.Length) continue;
-                var cell = row.Cells[k];
-                if (cell.Text.Length == 0) continue;
-                present = true;
-                valueWidth = Math.Max(valueWidth, Math.Max(measure(PerfFont.Value, cell.Template), measure(PerfFont.Value, cell.Text)));
-                if (cell.Unit.Length > 0) unitWidth = Math.Max(unitWidth, measure(PerfFont.Unit, cell.Unit));
-            }
-            columns[k] = new Column(present, valueWidth, unitWidth);
+            x.Statics.Add(new PerfStatic(PerfStaticKind.Track, PerfFont.Value, "", 0, 0, new PerfRect(px, shape.Top, px + x.CoreBarW, shape.Bottom)));
+            px += x.CoreBarW + x.CoreGap;
         }
-        return columns;
     }
 
-    private static PerfCellPlace[] PlaceCells(Column[] columns, int x, int cellGap, int unitGap, int valueTop, int unitTop, out int right)
+    // ------------------------------------------------------------ strip
+
+    private static PerfCompiledLayout Strip(Ctx x, List<Entry> entries)
     {
-        var cells = new PerfCellPlace[columns.Length];
-        right = x;
-        var first = true;
-        for (var k = 0; k < columns.Length; k++)
+        var shapeH = Math.Max(x.D.SparkH, x.D.StripBarH);
+        var hasShape = false;
+        foreach (var e in entries) hasShape |= e.Show != PerfShow.Number || e.Metric.IsCores;
+        var lineH = hasShape ? Math.Max(x.TextHeight, x.D.SparkH + 2 * x.Ink) : x.TextHeight;
+        var top = x.Pad;
+        var valueTop = top + (lineH - x.Value.CapHeight) / 2 - x.Value.InternalLeading;
+        var baseline = valueTop + x.Value.InternalLeading + x.Value.CapHeight;
+        var unitTop = valueTop + x.Value.InternalLeading - x.Unit.InternalLeading;
+        var cx = x.Pad + x.Ink;
+        var right = cx;
+        PerfGroup? group = null;
+        var sepW = Math.Max(1, x.Px(1));
+        foreach (var e in entries)
         {
-            var column = columns[k];
-            if (!column.Present)
+            if (group != e.Metric.Group)
             {
-                cells[k] = new PerfCellPlace(x, valueTop, x, unitTop);
-                continue;
+                if (group is not null)
+                {
+                    cx += x.Px(SeparatorGap);
+                    x.Statics.Add(new PerfStatic(PerfStaticKind.Separator, PerfFont.Label, "", 0, 0, new PerfRect(cx, top + x.Ink, cx + sepW, top + lineH - x.Ink)));
+                    cx += sepW + x.Px(SeparatorGap);
+                }
+                group = e.Metric.Group;
+                var tag = PerfMetrics.GroupLabel(e.Metric.Group);
+                if (tag.Length > 0)
+                {
+                    x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Label, tag, cx, baseline - x.Label.Ascent, default));
+                    cx += x.Measure(PerfFont.Label, tag) + x.Px(TagGap);
+                }
             }
-            if (!first) x += cellGap;
-            first = false;
-            var valueRight = x + column.ValueWidth;
-            cells[k] = new PerfCellPlace(valueRight, valueTop, valueRight + unitGap, unitTop);
-            x = valueRight + (column.UnitWidth > 0 ? unitGap + column.UnitWidth : 0);
-            right = x;
+            else
+            {
+                cx += x.CellGap;
+            }
+            cx = PlaceStripItem(x, e, cx, top, lineH, valueTop, unitTop);
+            right = Math.Max(right, cx);
         }
-        return cells;
+        return Finish(x, right + x.Ink + x.Pad, top + lineH + x.Pad);
     }
 
-    /// <summary>Window origin for a corner of <paramref name="area"/>, inset by <paramref name="margin"/>.</summary>
-    public static (int X, int Y) Place(PerfCorner corner, PerfRect area, int width, int height, int margin)
+    private static int PlaceStripItem(Ctx x, Entry e, int cx, int top, int lineH, int valueTop, int unitTop)
     {
-        var x = corner is PerfCorner.TopLeft or PerfCorner.BottomLeft ? area.Left + margin : area.Right - margin - width;
-        var y = corner is PerfCorner.TopLeft or PerfCorner.TopRight ? area.Top + margin : area.Bottom - margin - height;
+        var slot = NewSlot(e, PerfShape.None);
+        var end = cx;
+        var left = cx;
+        if (e.Metric.IsCores)
+        {
+            var h = x.D.SparkH;
+            var shape = new PerfRect(cx, top + (lineH - h) / 2, cx + x.CoresWidth, top + (lineH - h) / 2 + h);
+            slot.Shape = PerfShape.Cores;
+            slot.ShapeRect = shape;
+            AddCoreTracks(x, shape);
+            end = shape.Right;
+        }
+        else
+        {
+            if (e.Show != PerfShow.Number)
+            {
+                var isBar = e.Show == PerfShow.Bar;
+                var w = isBar ? x.D.StripBarW : x.D.SparkW;
+                var h = isBar ? x.D.StripBarH : x.D.SparkH;
+                var shape = new PerfRect(cx, top + (lineH - h) / 2, cx + w, top + (lineH - h) / 2 + h);
+                slot.Shape = isBar ? PerfShape.Bar : e.Metric.IsFrametime ? PerfShape.FrameGraph : PerfShape.Sparkline;
+                slot.ShapeRect = shape;
+                if (isBar) x.Statics.Add(new PerfStatic(PerfStaticKind.Track, PerfFont.Value, "", 0, 0, shape));
+                if (e.Metric.IsFrametime) x.FrameGraphWidth = w;
+                cx = shape.Right + x.Px(ShapeGap);
+            }
+            var valueW = x.Measure(PerfFont.Value, e.Template);
+            var unitW = e.Metric.Unit.Length > 0 ? x.Measure(PerfFont.Unit, e.Metric.Unit) : 0;
+            slot.HasText = true;
+            slot.ValueRight = cx + valueW;
+            slot.ValueTop = valueTop;
+            slot.UnitLeft = slot.ValueRight + x.UnitGap;
+            slot.UnitTop = unitTop;
+            slot.Unit = e.Metric.Unit;
+            end = slot.ValueRight + (unitW > 0 ? x.UnitGap + unitW : 0);
+        }
+        slot.Ink = new PerfRect(left - x.Ink, top, end + x.Ink, top + lineH);
+        x.Slots.Add(slot);
+        return end;
+    }
+
+    // ------------------------------------------------------------ shared
+
+    private static PerfCompiledLayout Finish(Ctx x, int width, int height)
+    {
+        width = Math.Max(1, width);
+        height = Math.Max(1, height);
+        var slots = x.Slots.ToArray();
+        for (var i = 0; i < slots.Length; i++)
+        {
+            var r = slots[i].Ink;
+            slots[i].Ink = new PerfRect(Math.Max(0, r.Left), Math.Max(0, r.Top), Math.Min(width, r.Right), Math.Min(height, r.Bottom));
+        }
+        for (var i = 0; i < slots.Length; i++)
+        {
+            var near = new List<int>();
+            for (var j = 0; j < slots.Length; j++)
+            {
+                if (i != j && slots[i].Ink.Intersects(slots[j].Ink)) near.Add(j);
+            }
+            slots[i].Neighbors = near.ToArray();
+        }
+        return new PerfCompiledLayout
+        {
+            Width = width,
+            Height = height,
+            OutlineRadius = x.R,
+            LineThickness = Math.Max(1, x.Px(1.25)),
+            Slots = slots,
+            Statics = x.Statics.ToArray(),
+            FrameGraphWidth = x.FrameGraphWidth,
+        };
+    }
+
+    /// <summary>Window origin for an anchor of <paramref name="area"/>; the margins inset from the anchored edges, and a centered axis ignores its margin.</summary>
+    public static (int X, int Y) Place(PerfCorner corner, PerfRect area, int width, int height, int marginX, int marginY)
+    {
+        var x = corner switch
+        {
+            PerfCorner.TopLeft or PerfCorner.BottomLeft => area.Left + marginX,
+            PerfCorner.TopCenter or PerfCorner.BottomCenter => area.Left + (area.Width - width) / 2,
+            _ => area.Right - marginX - width,
+        };
+        var y = corner is PerfCorner.TopLeft or PerfCorner.TopCenter or PerfCorner.TopRight
+            ? area.Top + marginY
+            : area.Bottom - marginY - height;
         return (x, y);
     }
 }
 
-/// <summary>Frame-time graph math: vertical scale, stutter marks, and pixel positions.</summary>
+/// <summary>Graph math: vertical scale, stutter marks, and pixel positions.</summary>
 internal static class PerfGraph
 {
     public const int MaxFrames = 512;
@@ -207,6 +553,14 @@ internal static class PerfGraph
     {
         var top = Math.Max(MinTopMs, 2.5 * (double.IsFinite(medianMs) ? medianMs : 0));
         return (float)(Math.Ceiling(top / TopStepMs) * TopStepMs);
+    }
+
+    /// <summary>The value at a history graph's top: a fixed 100 for percentages, else a round step above the peak.</summary>
+    public static float HistoryTop(bool percent, float peak)
+    {
+        if (percent) return 100f;
+        var step = 10f;
+        return Math.Max(20f, (float)Math.Ceiling(Math.Max(0, peak) * 1.2f / step) * step);
     }
 
     /// <summary>A stutter: more than twice the median and more than 8 ms over it.</summary>
@@ -226,12 +580,13 @@ internal static class PerfGraph
         return graph.Right - 1 - (int)Math.Round(fromRight * (graph.Width - 1) / (double)(capacity - 1));
     }
 
-    public static double Median(ReadOnlySpan<float> values)
+    /// <summary>Median of <paramref name="values"/>, sorted in <paramref name="scratch"/> so nothing is allocated.</summary>
+    public static double Median(ReadOnlySpan<float> values, float[] scratch)
     {
-        if (values.Length == 0) return 0;
-        var sorted = values.ToArray();
-        Array.Sort(sorted);
-        var n = sorted.Length;
-        return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
+        var n = Math.Min(values.Length, scratch.Length);
+        if (n == 0) return 0;
+        values[..n].CopyTo(scratch);
+        Array.Sort(scratch, 0, n);
+        return n % 2 == 1 ? scratch[n / 2] : (scratch[n / 2 - 1] + scratch[n / 2]) / 2.0;
     }
 }

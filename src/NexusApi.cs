@@ -176,54 +176,64 @@ internal sealed class OverlayState
 internal sealed class PerfOverlayState
 {
     public bool Enabled { get; set; }
-    public string Corner { get; set; } = "top-left";
     public string DisplayId { get; set; } = "";
-    public int ScalePercent { get; set; } = 100;
-    public bool ShowGpu { get; set; } = true;
-    public bool ShowCpu { get; set; } = true;
-    public bool ShowRam { get; set; } = true;
-    public bool ShowFps { get; set; } = true;
-    public bool ShowFrametime { get; set; } = true;
-    public bool ShowClock { get; set; } = true;
-    public bool ShowPower { get; set; } = true;
-    public bool Plate { get; set; }
     public bool HideFromCapture { get; set; }
+    public string Corner { get; set; } = "top-left";
+    public int OffsetX { get; set; }
+    public int OffsetY { get; set; }
+    public int ScalePercent { get; set; } = 100;
+    public string Layout { get; set; } = "stacked";
+    public string ValueColor { get; set; } = "#FF8A1F";
+    public string LabelColor { get; set; } = "#C9CED8";
+    public bool Outline { get; set; } = true;
+    public bool Plate { get; set; }
+    public int PlateOpacity { get; set; } = 60;
+    public string PlateColor { get; set; } = "#000000";
+    public bool ThresholdColors { get; set; } = true;
+    public string GraphSize { get; set; } = "medium";
+    public List<PerfItemState>? Items { get; set; }
 }
 
-/// <summary>GET /overlay/perf. A null row has no data on this machine or is turned off.</summary>
+/// <summary>One configured metric: a catalog id and how it is drawn.</summary>
+internal sealed class PerfItemState
+{
+    public string Id { get; set; } = "";
+    public string Show { get; set; } = "number";
+    public string? Color { get; set; }
+}
+
+/// <summary>GET /overlay/perf: one reading per configured item the service supplies; an absent entry has no reading.</summary>
 internal sealed class PerfFeed
 {
     public bool Game { get; set; }
-    public PerfDevice? Gpu { get; set; }
-    public PerfDevice? Cpu { get; set; }
-    public PerfRam? Ram { get; set; }
-    public PerfFps? Fps { get; set; }
-}
-
-internal sealed class PerfDevice
-{
-    public double? TempC { get; set; }
-    public string TempLevel { get; set; } = "ok";
-    public double? LoadPct { get; set; }
-    public double? ClockMhz { get; set; }
-    public double? PowerW { get; set; }
-}
-
-internal sealed class PerfRam
-{
-    public double? UsedMb { get; set; }
-    public string Level { get; set; } = "ok";
-}
-
-internal sealed class PerfFps
-{
-    public double Fps { get; set; }
-    public double FrameMs { get; set; }
-    public double? AvgFps { get; set; }
-    public double? Low1Fps { get; set; }
-    public double? MedianMs { get; set; }
-    public string? Api { get; set; }
+    /// <summary>The focused app presents frames.</summary>
+    public bool Presenting { get; set; }
+    public List<PerfReading> Items { get; set; } = new();
+    /// <summary>Newest present-to-present intervals in ms, oldest first; empty unless the frame-time graph is shown.</summary>
     public float[] FrameTimesMs { get; set; } = Array.Empty<float>();
+    public double? MedianMs { get; set; }
+
+    /// <summary>The reading of <paramref name="id"/>, or null; a scan, so a tick allocates nothing.</summary>
+    public PerfReading? Find(string id)
+    {
+        for (var i = 0; i < Items.Count; i++)
+        {
+            if (string.Equals(Items[i].Id, id, StringComparison.Ordinal)) return Items[i];
+        }
+        return null;
+    }
+}
+
+internal sealed class PerfReading
+{
+    public string Id { get; set; } = "";
+    public double? V { get; set; }
+    /// <summary>Capacity for a bar (total MB).</summary>
+    public double? Total { get; set; }
+    /// <summary>"ok" | "warn" | "critical".</summary>
+    public string? Level { get; set; }
+    /// <summary>Per-core load in percent (cpu.cores).</summary>
+    public double[]? Cores { get; set; }
 }
 
 /// <summary>A display identify still showing. A new token restarts it; RemainingMs is what is left.</summary>
@@ -341,6 +351,7 @@ internal sealed class ClientMemSample
 [JsonSerializable(typeof(StreamAssignment))]
 [JsonSerializable(typeof(List<StreamAssignment>))]
 [JsonSerializable(typeof(PerfOverlayState))]
+[JsonSerializable(typeof(PerfItemState))]
 [JsonSerializable(typeof(PerfFeed))]
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 internal partial class ApiJson : JsonSerializerContext

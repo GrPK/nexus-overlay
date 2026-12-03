@@ -7,33 +7,43 @@ namespace Nexus.Overlay.Tests;
 
 public class PerfOverlayModelTests
 {
-    private static PerfFeed Feed() => new()
+    private static PerfOverlayConfig Config(params (string Id, string Show)[] items) => PerfOverlayConfig.From(new PerfOverlayState
     {
-        Game = true,
-        Gpu = new PerfDevice { TempC = 41, LoadPct = 0, ClockMhz = 2550, PowerW = 52.94 },
-        Cpu = new PerfDevice { TempC = 96, TempLevel = "critical", LoadPct = 83.4, ClockMhz = 4800, PowerW = 120.2 },
-        Ram = new PerfRam { UsedMb = 9670, Level = "warn" },
-        Fps = new PerfFps { Fps = 180.4, FrameMs = 5.54, Low1Fps = 142.2, AvgFps = 165, MedianMs = 5.5, FrameTimesMs = new[] { 5.5f, 5.6f } },
-    };
+        Enabled = true,
+        Items = items.Select(i => new PerfItemState { Id = i.Id, Show = i.Show }).ToList(),
+    });
 
     [Fact]
     public void State_block_parses_and_normalizes()
     {
         const string json = """
-            {"perfOverlay":{"enabled":true,"corner":"bottom-right","displayId":"MON-1",
-             "scalePercent":900,"showGpu":false,"showClock":false,"plate":true,"hideFromCapture":true}}
+            {"perfOverlay":{"enabled":true,"displayId":"MON-1","hideFromCapture":true,"corner":"bottom-center",
+             "offsetX":900,"offsetY":12,"scalePercent":900,"layout":"strip","valueColor":"#112233","labelColor":"nope",
+             "outline":false,"plate":true,"plateOpacity":70,"plateColor":"#FFFFFF","thresholdColors":false,"graphSize":"large",
+             "items":[{"id":"gpu.load","show":"bar","color":"#00FF00"},{"id":"gpu.load","show":"number"},{"id":"future.metric","show":"number"}]}}
             """;
         var state = JsonSerializer.Deserialize(json, ApiJson.Default.OverlayState)!;
         var c = PerfOverlayConfig.From(state.PerfOverlay);
         Assert.True(c.Enabled);
-        Assert.Equal(PerfCorner.BottomRight, c.Corner);
+        Assert.Equal(PerfCorner.BottomCenter, c.Corner);
         Assert.Equal("MON-1", c.DisplayId);
-        Assert.Equal(PerfOverlayConfig.MaxScalePercent, c.ScalePercent);
-        Assert.False(c.ShowGpu);
-        Assert.True(c.ShowCpu);
-        Assert.False(c.ShowClock);
-        Assert.True(c.Plate);
         Assert.True(c.HideFromCapture);
+        Assert.Equal(PerfOverlayConfig.MaxOffsetPx, c.OffsetX);
+        Assert.Equal(12, c.OffsetY);
+        Assert.Equal(PerfOverlayConfig.MaxScalePercent, c.ScalePercent);
+        Assert.Equal(PerfLayoutKind.Strip, c.Layout);
+        Assert.Equal(0xFF112233u, c.ValueColor);
+        Assert.Equal(PerfOverlayConfig.DefaultLabelColor, c.LabelColor);
+        Assert.False(c.Outline);
+        Assert.True(c.Plate);
+        Assert.Equal(70, c.PlateOpacity);
+        Assert.Equal(0xFFFFFFFFu, c.PlateColor);
+        Assert.False(c.ThresholdColors);
+        Assert.Equal(PerfGraphSize.Large, c.GraphSize);
+        Assert.Equal(2, c.Items.Length);
+        Assert.Equal(PerfShow.Bar, c.Items[0].Show);
+        Assert.Equal(0xFF00FF00u, c.Items[0].Color);
+        Assert.Null(c.Items[1].Metric);
     }
 
     [Fact]
@@ -44,66 +54,34 @@ public class PerfOverlayModelTests
         var c = PerfOverlayConfig.From(state.PerfOverlay);
         Assert.False(c.Enabled);
         Assert.Equal(PerfCorner.TopLeft, c.Corner);
+        Assert.Empty(c.Items);
     }
 
     [Fact]
-    public void Feed_parses()
+    public void Configs_compare_by_value_including_their_items()
+    {
+        Assert.Equal(Config(("fps", "number")), Config(("fps", "number")));
+        Assert.NotEqual(Config(("fps", "number")), Config(("fps.avg", "number")));
+        Assert.NotEqual(Config(("gpu.load", "number")), Config(("gpu.load", "bar")));
+        Assert.True(Config(("fps", "number")).SameLook(Config(("fps", "number")) with { Corner = PerfCorner.BottomRight, OffsetX = 40, DisplayId = "x", HideFromCapture = true }));
+        Assert.False(Config(("fps", "number")).SameLook(Config(("fps", "number")) with { Plate = true }));
+    }
+
+    [Fact]
+    public void Feed_parses_and_finds_readings_by_id()
     {
         const string json = """
-            {"game":true,"gpu":{"tempC":41,"tempLevel":"ok","loadPct":0,"clockMhz":2550,"powerW":52.9},
-             "cpu":null,"ram":{"usedMb":9670,"level":"ok"},
-             "fps":{"fps":180,"frameMs":5.55,"avgFps":165.2,"low1Fps":142.1,"medianMs":5.5,"api":null,"frameTimesMs":[5.5,6.1]}}
+            {"game":true,"presenting":true,
+             "items":[{"id":"gpu.temp","v":41,"level":"warn"},{"id":"cpu.cores","v":30,"cores":[10,50]},{"id":"gpu.vram","v":6000,"total":16384}],
+             "frameTimesMs":[5.5,6.1],"medianMs":5.8}
             """;
         var feed = JsonSerializer.Deserialize(json, ApiJson.Default.PerfFeed)!;
-        Assert.True(feed.Game);
-        Assert.Equal(2550, feed.Gpu!.ClockMhz);
-        Assert.Null(feed.Cpu);
-        Assert.Equal(new[] { 5.5f, 6.1f }, feed.Fps!.FrameTimesMs);
-    }
-
-    [Fact]
-    public void Rows_follow_the_declarative_order_with_formatted_values_and_levels()
-    {
-        var frame = PerfOverlayRows.Build(new PerfOverlayConfig { Enabled = true }, Feed());
-        Assert.Equal(new[] { PerfRow.Gpu, PerfRow.Cpu, PerfRow.Ram, PerfRow.Fps, PerfRow.Frametime }, frame.Rows.Select(r => r.Row));
-        Assert.Equal(new[] { "41", "0", "2550", "52.9" }, frame.Rows[0].Cells.Select(c => c.Text));
-        Assert.Equal(new[] { "°C", "%", "MHz", "W" }, frame.Rows[0].Cells.Select(c => c.Unit));
-        Assert.Equal(new[] { "96", "83", "4800", "120" }, frame.Rows[1].Cells.Select(c => c.Text));
-        Assert.Equal(PerfLevel.Critical, frame.Rows[1].Cells[0].Level);
-        Assert.Equal(PerfLevel.Ok, frame.Rows[1].Cells[1].Level);
-        Assert.Equal("9670", frame.Rows[2].Cells[0].Text);
-        Assert.Equal(PerfLevel.Warn, frame.Rows[2].Cells[0].Level);
-        Assert.Equal(new[] { "180", "142", "165" }, frame.Rows[3].Cells.Select(c => c.Text));
-        Assert.Equal("5.5", frame.Rows[4].Cells[0].Text);
-        Assert.Equal(new[] { 5.5f, 5.6f }, frame.FrameTimesMs);
-        Assert.Equal(5.5, frame.MedianMs);
-    }
-
-    [Fact]
-    public void Turned_off_rows_and_details_are_left_out()
-    {
-        var c = new PerfOverlayConfig { Enabled = true, ShowCpu = false, ShowRam = false, ShowFrametime = false, ShowClock = false, ShowPower = false };
-        var frame = PerfOverlayRows.Build(c, Feed());
-        Assert.Equal(new[] { PerfRow.Gpu, PerfRow.Fps }, frame.Rows.Select(r => r.Row));
-        Assert.Equal(new[] { "41", "0", "", "" }, frame.Rows[0].Cells.Select(c => c.Text));
-        Assert.Empty(frame.FrameTimesMs);
-    }
-
-    [Fact]
-    public void Rows_without_data_are_left_out()
-    {
-        var feed = Feed();
-        feed.Cpu = null;
-        feed.Fps = null;
-        var frame = PerfOverlayRows.Build(new PerfOverlayConfig { Enabled = true }, feed);
-        Assert.Equal(new[] { PerfRow.Gpu, PerfRow.Ram }, frame.Rows.Select(r => r.Row));
-        Assert.Empty(PerfOverlayRows.Build(new PerfOverlayConfig { Enabled = true }, null).Rows);
-    }
-
-    [Fact]
-    public void Every_row_kind_has_one_spec()
-    {
-        Assert.Equal(Enum.GetValues<PerfRow>(), PerfOverlayRows.All.Select(s => s.Row));
+        Assert.True(feed.Game && feed.Presenting);
+        Assert.Equal("warn", feed.Find("gpu.temp")!.Level);
+        Assert.Equal(new[] { 10.0, 50.0 }, feed.Find("cpu.cores")!.Cores);
+        Assert.Equal(16384, feed.Find("gpu.vram")!.Total);
+        Assert.Null(feed.Find("fps"));
+        Assert.Equal(new[] { 5.5f, 6.1f }, feed.FrameTimesMs);
     }
 
     [Theory]
@@ -113,26 +91,174 @@ public class PerfOverlayModelTests
     [InlineData(452.4, "452")]
     [InlineData(0, "0.0")]
     [InlineData(-3, "0.0")]
-    public void Tenths_keep_four_glyphs(double value, string expected) => Assert.Equal(expected, PerfFormat.Tenths(value));
-
-    [Fact]
-    public void Missing_or_non_finite_readings_format_empty()
+    public void Tenths_keep_four_glyphs(double value, string expected)
     {
-        Assert.Equal("", PerfFormat.Whole(null));
-        Assert.Equal("", PerfFormat.Whole(double.NaN));
-        Assert.Equal("", PerfFormat.Tenths(double.PositiveInfinity));
-        Assert.Equal("100", PerfFormat.Percent(104));
-        Assert.Equal("181", PerfFormat.Whole(180.5));
+        Span<char> buffer = stackalloc char[PerfFormat.MaxChars];
+        Assert.Equal(expected, new string(buffer[..PerfFormat.Tenths(value, buffer)]));
+    }
+
+    [Theory]
+    [InlineData(180.5, "181")]
+    [InlineData(0.4, "0")]
+    [InlineData(-5, "0")]
+    [InlineData(9670, "9670")]
+    public void Whole_rounds_away_from_zero_and_never_goes_negative(double value, string expected)
+    {
+        Span<char> buffer = stackalloc char[PerfFormat.MaxChars];
+        Assert.Equal(expected, new string(buffer[..PerfFormat.Whole(value, buffer)]));
     }
 
     [Fact]
-    public void Signature_changes_with_text_and_level_only()
+    public void Non_finite_readings_format_empty_and_percent_clamps()
     {
-        var a = new PerfRowView(PerfRow.Cpu, "CPU", new[] { new PerfCell("61", "°C", "100", PerfLevel.Ok) });
-        var same = new PerfRowView(PerfRow.Cpu, "CPU", new[] { new PerfCell("61", "°C", "100", PerfLevel.Ok) });
-        var hotter = new PerfRowView(PerfRow.Cpu, "CPU", new[] { new PerfCell("61", "°C", "100", PerfLevel.Warn) });
-        Assert.Equal(a.Signature, same.Signature);
-        Assert.NotEqual(a.Signature, hotter.Signature);
+        Span<char> buffer = stackalloc char[PerfFormat.MaxChars];
+        Assert.Equal(0, PerfFormat.Whole(double.NaN, buffer));
+        Assert.Equal(0, PerfFormat.Tenths(double.PositiveInfinity, buffer));
+        Assert.Equal("100", new string(buffer[..PerfFormat.Write(PerfValueFormat.Percent, 104, buffer)]));
+    }
+
+    [Fact]
+    public void Time_is_hours_and_minutes()
+    {
+        Span<char> buffer = stackalloc char[PerfFormat.MaxChars];
+        Assert.Equal("07:05", new string(buffer[..PerfFormat.Time(new DateTime(2026, 1, 1, 7, 5, 59), buffer)]));
+    }
+
+    [Fact]
+    public void Every_catalog_metric_has_info_and_its_template_fits_the_buffer()
+    {
+        var ids = new[]
+        {
+            "fps", "fps.low1", "fps.avg", "frametime", "gpu.load", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock", "gpu.power",
+            "gpu.vram", "gpu.fan", "cpu.load", "cpu.temp", "cpu.clock", "cpu.power", "cpu.cores", "ram.used", "system.time",
+        };
+        foreach (var id in ids)
+        {
+            var m = PerfMetrics.Find(id);
+            Assert.NotNull(m);
+            Assert.True(m!.Template.Length < PerfFormat.MaxChars);
+        }
+        Assert.Null(PerfMetrics.Find("nope"));
+    }
+
+    // ---- runtime
+
+    private static PerfItemConfig Item(string id, PerfShow show = PerfShow.Number) => new(id, PerfMetrics.Find(id), show, null);
+
+    private static PerfFeed Feed(params PerfReading[] readings) => new() { Items = readings.ToList() };
+
+    private static readonly DateTime Now = new(2026, 1, 1, 12, 0, 0);
+
+    [Fact]
+    public void An_unchanged_reading_does_not_ask_for_a_repaint()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("gpu.temp");
+        var feed = Feed(new PerfReading { Id = "gpu.temp", V = 41.2 });
+        Assert.True(rt.Apply(item, feed.Find("gpu.temp"), feed, Now));
+        rt.MarkDrawn();
+        Assert.False(rt.Apply(item, feed.Find("gpu.temp"), feed, Now));
+        Assert.False(rt.Changed);
+        Assert.Equal("41", rt.Text.ToString());
+    }
+
+    [Fact]
+    public void A_new_text_or_level_asks_for_a_repaint()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("cpu.temp");
+        rt.Apply(item, new PerfReading { Id = "cpu.temp", V = 70 }, null, Now);
+        rt.MarkDrawn();
+        Assert.False(rt.Apply(item, new PerfReading { Id = "cpu.temp", V = 70.4 }, null, Now));
+        Assert.True(rt.Apply(item, new PerfReading { Id = "cpu.temp", V = 71 }, null, Now));
+        rt.MarkDrawn();
+        Assert.True(rt.Apply(item, new PerfReading { Id = "cpu.temp", V = 71, Level = "critical" }, null, Now));
+        Assert.Equal(PerfLevel.Critical, rt.Level);
+    }
+
+    [Fact]
+    public void A_missing_reading_is_absent_and_flips_presence_once()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("gpu.fan");
+        Assert.False(rt.Apply(item, null, null, Now));
+        Assert.False(rt.Present);
+        rt.Apply(item, new PerfReading { Id = "gpu.fan", V = 1400 }, null, Now);
+        Assert.True(rt.Present);
+        Assert.True(rt.Apply(item, null, null, Now));
+        Assert.False(rt.Present);
+    }
+
+    [Fact]
+    public void The_clock_is_always_present_and_changes_by_the_minute()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("system.time");
+        Assert.True(rt.Apply(item, null, null, Now));
+        rt.MarkDrawn();
+        Assert.False(rt.Apply(item, null, null, Now.AddSeconds(30)));
+        Assert.True(rt.Apply(item, null, null, Now.AddMinutes(1)));
+        Assert.Equal("12:01", rt.Text.ToString());
+    }
+
+    [Fact]
+    public void A_bar_fills_by_its_capacity_or_a_hundred()
+    {
+        var vram = new PerfItemRuntime();
+        vram.Apply(Item("gpu.vram", PerfShow.Bar), new PerfReading { Id = "gpu.vram", V = 4096, Total = 16384 }, null, Now);
+        Assert.Equal(0.25f, vram.Fill);
+        var load = new PerfItemRuntime();
+        load.Apply(Item("gpu.load", PerfShow.Bar), new PerfReading { Id = "gpu.load", V = 50 }, null, Now);
+        Assert.Equal(0.5f, load.Fill);
+    }
+
+    [Fact]
+    public void Core_loads_are_kept_and_a_count_change_repaints()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("cpu.cores", PerfShow.Bar);
+        rt.Apply(item, new PerfReading { Id = "cpu.cores", V = 30, Cores = new[] { 10.0, 50.0 } }, null, Now);
+        rt.MarkDrawn();
+        Assert.Equal(2, rt.CoreCount);
+        Assert.False(rt.Apply(item, new PerfReading { Id = "cpu.cores", V = 30, Cores = new[] { 10.2, 50.1 } }, null, Now));
+        Assert.True(rt.Apply(item, new PerfReading { Id = "cpu.cores", V = 30, Cores = new[] { 10.0, 50.0, 5.0 } }, null, Now));
+    }
+
+    [Fact]
+    public void A_history_graph_keeps_sixty_samples_and_repaints_every_tick()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("gpu.power", PerfShow.Graph);
+        for (var i = 0; i < PerfItemRuntime.HistorySize + 5; i++)
+        {
+            rt.MarkDrawn();
+            Assert.True(rt.Apply(item, new PerfReading { Id = "gpu.power", V = i }, null, Now));
+        }
+        Assert.Equal(PerfItemRuntime.HistorySize, rt.HistoryCount);
+        Assert.Equal(5, rt.History(0));
+        Assert.Equal(PerfItemRuntime.HistorySize + 4, rt.History(PerfItemRuntime.HistorySize - 1));
+    }
+
+    [Fact]
+    public void Frame_times_repaint_only_when_they_change()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("frametime", PerfShow.Graph);
+        var feed = new PerfFeed { FrameTimesMs = new[] { 5f, 6f }, MedianMs = 5.5, Items = { new PerfReading { Id = "frametime", V = 6 } } };
+        rt.Apply(item, feed.Find("frametime"), feed, Now);
+        rt.MarkDrawn();
+        Assert.False(rt.Apply(item, feed.Find("frametime"), feed, Now));
+        feed.FrameTimesMs = new[] { 6f, 7f };
+        Assert.True(rt.Apply(item, feed.Find("frametime"), feed, Now));
+        Assert.Equal(new[] { 6f, 7f }, rt.Frames.ToArray());
+    }
+
+    [Fact]
+    public void An_unknown_metric_is_never_present()
+    {
+        var rt = new PerfItemRuntime();
+        rt.Apply(new PerfItemConfig("x", null, PerfShow.Number, null), new PerfReading { Id = "x", V = 1 }, null, Now);
+        Assert.False(rt.Present);
     }
 }
 

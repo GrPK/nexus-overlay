@@ -9,22 +9,22 @@ namespace Nexus.Overlay.PerfOverlay;
 /// </summary>
 internal static class PerfRaster
 {
-    public const uint Value = 0xFFFF8A1F;
     public const uint Warn = 0xFFFFD43B;
     public const uint Critical = 0xFFFF6060;
-    public const uint Label = 0xFFC9CED8;
     public const uint Outline = 0xFF000000;
     public const uint Baseline = 0xFF7F8792;
-    public const uint GraphLine = 0xFFFF8A1F;
     public const uint Spike = 0xFFFF4848;
-    public const uint Plate = 0x73000000;
 
-    public static uint LevelColor(PerfLevel level) => level switch
+    /// <summary><paramref name="baseColor"/>, or the warning color for the level when threshold colors are on.</summary>
+    public static uint LevelColor(PerfLevel level, uint baseColor, bool thresholds) => !thresholds ? baseColor : level switch
     {
         PerfLevel.Warn => Warn,
         PerfLevel.Critical => Critical,
-        _ => Value,
+        _ => baseColor,
     };
+
+    /// <summary><paramref name="rgb"/> with its alpha set to <paramref name="percent"/> of opaque.</summary>
+    public static uint WithOpacity(uint rgb, int percent) => ((uint)Math.Clamp(percent, 0, 100) * 255 / 100 << 24) | (rgb & 0x00FFFFFF);
 
     private static uint Mul(uint a, uint b) => (a * b + 127) / 255;
 

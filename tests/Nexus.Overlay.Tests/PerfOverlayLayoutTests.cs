@@ -15,114 +15,253 @@ public class PerfOverlayLayoutTests
         _ => new PerfFontMetrics(18, 4, 22),
     };
 
-    private static PerfOverlayFrame Frame(PerfOverlayConfig? config = null, Action<PerfFeed>? edit = null)
+    private static PerfOverlayConfig Config(string layout, params string[] specs) => PerfOverlayConfig.From(new PerfOverlayState
     {
-        var feed = new PerfFeed
+        Enabled = true,
+        Layout = layout,
+        Items = specs.Select(spec =>
         {
-            Gpu = new PerfDevice { TempC = 41, LoadPct = 0, ClockMhz = 2550, PowerW = 52.9 },
-            Cpu = new PerfDevice { TempC = 61, LoadPct = 83, ClockMhz = 4800, PowerW = 88 },
-            Ram = new PerfRam { UsedMb = 9670 },
-            Fps = new PerfFps { Fps = 180, FrameMs = 5.5, Low1Fps = 142, AvgFps = 165, FrameTimesMs = new[] { 5f } },
-        };
-        edit?.Invoke(feed);
-        return PerfOverlayRows.Build(config ?? new PerfOverlayConfig { Enabled = true }, feed);
-    }
+            var parts = spec.Split(':');
+            return new PerfItemState { Id = parts[0], Show = parts.Length > 1 ? parts[1] : "number" };
+        }).ToList(),
+    });
 
-    private static PerfOverlayLayout Layout(PerfOverlayFrame frame, double scale = 1, bool plate = false) =>
-        PerfOverlayLayout.Compute(frame, scale, plate, Measure, Metrics);
+    private static PerfCompiledLayout Compile(PerfOverlayConfig c, double scale = 1, int cores = 0, bool[]? present = null, bool[]? widen = null) =>
+        PerfOverlayLayout.Compile(c, present ?? Enumerable.Repeat(true, c.Items.Length).ToArray(), widen ?? new bool[c.Items.Length], cores, scale, Measure, Metrics);
+
+    private static PerfSlot Slot(PerfCompiledLayout l, int item) => l.Slots.Single(s => s.ItemIndex == item);
+
+    private static readonly string[] Standard =
+    {
+        "gpu.load", "gpu.temp", "gpu.clock", "gpu.power", "cpu.load", "cpu.temp", "cpu.clock", "cpu.power",
+        "ram.used", "fps", "fps.low1", "fps.avg", "frametime:graph",
+    };
 
     [Fact]
-    public void Gpu_and_cpu_share_column_positions()
+    public void Stacked_groups_consecutive_items_of_a_group_onto_one_line_and_labels_it_once()
     {
-        var layout = Layout(Frame());
-        Assert.Equal(layout.Rows[0].Cells, layout.Rows[1].Cells.Select((c, i) => c with { ValueTop = layout.Rows[0].Cells[i].ValueTop, UnitTop = layout.Rows[0].Cells[i].UnitTop }));
-    }
-
-    [Fact]
-    public void Values_reserve_their_template_so_digits_do_not_shift()
-    {
-        var a = Layout(Frame(edit: f => f.Gpu!.TempC = 5));
-        var b = Layout(Frame(edit: f => f.Gpu!.TempC = 99));
-        Assert.True(PerfOverlayLayout.SameGeometry(a, b));
-    }
-
-    [Fact]
-    public void A_value_wider_than_its_template_widens_the_layout()
-    {
-        var a = Layout(Frame());
-        var b = Layout(Frame(edit: f => f.Fps!.Fps = 1200));
-        Assert.True(b.Width > a.Width || !PerfOverlayLayout.SameGeometry(a, b));
+        var layout = Compile(Config("stacked", Standard));
+        var labels = layout.Statics.Where(s => s.Kind == PerfStaticKind.Text).Select(s => s.Text).ToArray();
+        Assert.Equal(new[] { "GPU", "CPU", "RAM", "FPS" }, labels);
+        Assert.Equal(PerfShape.FrameGraph, Slot(layout, 12).Shape);
+        Assert.Equal(13, layout.Slots.Length);
     }
 
     [Fact]
-    public void Rows_stack_without_overlap_and_the_window_hugs_them()
+    public void Gpu_and_cpu_lines_share_column_positions_by_metric()
     {
-        var layout = Layout(Frame());
-        for (var i = 1; i < layout.Rows.Length; i++)
-            Assert.True(layout.Rows[i].Top >= layout.Rows[i - 1].Bottom);
-        Assert.Equal(layout.Rows[^1].Bottom, layout.Height);
-        Assert.Equal(0, layout.Rows[0].Top);
+        var layout = Compile(Config("stacked", Standard));
+        for (var k = 0; k < 4; k++)
+        {
+            Assert.Equal(Slot(layout, k).ValueRight, Slot(layout, 4 + k).ValueRight);
+            Assert.Equal(Slot(layout, k).UnitLeft, Slot(layout, 4 + k).UnitLeft);
+        }
+        Assert.True(Slot(layout, 1).ValueRight > Slot(layout, 0).UnitLeft);
+        Assert.True(Slot(layout, 4).ValueTop > Slot(layout, 0).ValueTop);
+    }
+
+    [Fact]
+    public void A_cpu_line_missing_a_gpu_column_leaves_a_gap_and_keeps_alignment()
+    {
+        var layout = Compile(Config("stacked", "gpu.temp", "gpu.hotspot", "gpu.clock", "cpu.temp", "cpu.clock"));
+        Assert.Equal(Slot(layout, 0).ValueRight, Slot(layout, 3).ValueRight);
+        Assert.Equal(Slot(layout, 2).ValueRight, Slot(layout, 4).ValueRight);
+    }
+
+    [Fact]
+    public void Lines_whose_order_disagrees_do_not_align_and_keep_the_users_order()
+    {
+        var layout = Compile(Config("stacked", "gpu.temp", "gpu.load", "cpu.load", "cpu.temp"));
+        Assert.True(Slot(layout, 1).ValueRight > Slot(layout, 0).ValueRight);
+        Assert.True(Slot(layout, 3).ValueRight > Slot(layout, 2).ValueRight);
+    }
+
+    [Fact]
+    public void Bars_and_graphs_take_their_own_lines_between_number_lines()
+    {
+        var layout = Compile(Config("stacked", "gpu.load:bar", "gpu.temp", "gpu.clock", "gpu.vram:bar", "gpu.fan", "cpu.temp:graph"));
+        var bar = Slot(layout, 0);
+        var numbers = Slot(layout, 1);
+        var vram = Slot(layout, 3);
+        var fan = Slot(layout, 4);
+        Assert.Equal(PerfShape.Bar, bar.Shape);
+        Assert.True(numbers.ValueTop > bar.ShapeRect.Top);
+        Assert.Equal(numbers.ValueTop, Slot(layout, 2).ValueTop);
+        Assert.True(vram.ShapeRect.Top > numbers.ValueTop);
+        Assert.True(fan.ValueTop > vram.ShapeRect.Top);
+        Assert.Equal(PerfShape.Sparkline, Slot(layout, 5).Shape);
+        Assert.True(bar.HasText);
+        Assert.True(bar.ValueRight > bar.ShapeRect.Right);
+    }
+
+    [Fact]
+    public void Lines_stack_without_overlap_and_the_window_hugs_them()
+    {
+        var layout = Compile(Config("stacked", Standard));
+        var inks = layout.Slots.Select(s => s.Ink).ToArray();
+        Assert.Equal(0, inks.Min(r => r.Top));
+        Assert.Equal(layout.Height, inks.Max(r => r.Bottom));
+        Assert.True(inks.Max(r => r.Right) <= layout.Width);
+        Assert.True(layout.Width - inks.Max(r => r.Right) <= 2);
+    }
+
+    [Fact]
+    public void The_frame_graph_spans_the_lines_above_and_sets_the_frame_request_width()
+    {
+        var layout = Compile(Config("stacked", Standard));
+        var graph = Slot(layout, 12);
+        Assert.Equal(graph.ShapeRect.Width, layout.FrameGraphWidth);
+        Assert.True(graph.ShapeRect.Width >= 140);
+        Assert.True(graph.ValueRight > graph.ShapeRect.Right);
+        Assert.Equal(0, Compile(Config("stacked", "fps")).FrameGraphWidth);
     }
 
     [Fact]
     public void The_plate_pads_every_side()
     {
-        var bare = Layout(Frame());
-        var plated = Layout(Frame(), plate: true);
+        var bare = Compile(Config("stacked", Standard));
+        var plated = Compile(Config("stacked", Standard) with { Plate = true });
         Assert.Equal(bare.Width + 12, plated.Width);
         Assert.Equal(bare.Height + 12, plated.Height);
     }
 
     [Fact]
-    public void A_column_with_no_reading_collapses()
+    public void Without_an_outline_the_window_is_tighter()
     {
-        var withPower = Layout(Frame());
-        var noPower = Layout(Frame(edit: f => { f.Gpu!.PowerW = null; f.Cpu!.PowerW = null; }));
-        Assert.True(noPower.Width < withPower.Width);
+        var outlined = Compile(Config("stacked", "fps", "fps.low1"));
+        var plain = Compile(Config("stacked", "fps", "fps.low1") with { Outline = false });
+        Assert.Equal(0, plain.OutlineRadius);
+        Assert.True(plain.Width < outlined.Width);
+        Assert.True(plain.Height < outlined.Height);
     }
 
     [Fact]
-    public void The_graph_spans_the_rows_above_with_the_ms_value_at_its_right()
+    public void A_template_widens_when_a_value_outgrows_it()
     {
-        var layout = Layout(Frame());
-        var graphRow = layout.Rows[^1];
-        Assert.True(graphRow.Graph.Width > 0);
-        Assert.Equal(graphRow.Graph.Width, layout.GraphWidth);
-        Assert.True(graphRow.Cells[0].ValueRight > graphRow.Graph.Right);
-        Assert.True(graphRow.Graph.Bottom <= graphRow.Bottom);
+        var c = Config("stacked", "fps");
+        var narrow = Compile(c);
+        var wide = Compile(c, widen: new[] { true });
+        Assert.Equal(narrow.Width + 10, wide.Width);
+    }
+
+    [Fact]
+    public void Items_without_a_reading_take_no_room()
+    {
+        var c = Config("stacked", "gpu.load", "gpu.fan", "gpu.clock");
+        var all = Compile(c);
+        var some = Compile(c, present: new[] { true, false, true });
+        Assert.Equal(2, some.Slots.Length);
+        Assert.True(some.Width < all.Width);
+        Assert.Empty(Compile(c, present: new[] { false, false, false }).Slots);
     }
 
     [Fact]
     public void Scale_grows_every_dimension()
     {
-        var small = Layout(Frame(), scale: 1);
-        var big = Layout(Frame(), scale: 2);
+        var small = Compile(Config("stacked", Standard), scale: 1);
+        var big = Compile(Config("stacked", Standard), scale: 2);
         Assert.True(big.Height > small.Height);
+        Assert.True(big.Width > small.Width);
         Assert.True(big.OutlineRadius == 2 && small.OutlineRadius == 1);
     }
 
     [Fact]
-    public void An_empty_frame_has_no_rows_and_no_area_to_speak_of()
+    public void Graph_size_changes_the_graph_and_bar_dimensions()
     {
-        var layout = Layout(new PerfOverlayFrame());
-        Assert.Empty(layout.Rows);
-        Assert.True(layout.Width <= 4 && layout.Height <= 4);
-    }
-
-    [Theory]
-    [InlineData(0, 10, 10)]
-    [InlineData(1, 1920 - 10 - 200, 10)]
-    [InlineData(2, 10, 1040 - 10 - 100)]
-    [InlineData(3, 1920 - 10 - 200, 1040 - 10 - 100)]
-    public void Corners_inset_by_the_margin(int corner, int x, int y)
-    {
-        Assert.Equal((x, y), PerfOverlayLayout.Place((PerfCorner)corner, new PerfRect(0, 0, 1920, 1040), 200, 100, 10));
+        int GraphWidth(string size) => Compile(Config("stacked", "cpu.temp:graph") with { GraphSize = Enum.Parse<PerfGraphSize>(size) }).Slots[0].ShapeRect.Width;
+        Assert.True(GraphWidth("Small") < GraphWidth("Medium"));
+        Assert.True(GraphWidth("Medium") < GraphWidth("Large"));
     }
 
     [Fact]
-    public void Corners_follow_a_secondary_display_origin()
+    public void Cores_draw_one_track_per_core()
     {
-        Assert.Equal((-1910, 10), PerfOverlayLayout.Place(PerfCorner.TopLeft, new PerfRect(-1920, 0, 0, 1080), 200, 100, 10));
+        var layout = Compile(Config("stacked", "cpu.cores:bar"), cores: 8);
+        Assert.Equal(PerfShape.Cores, layout.Slots[0].Shape);
+        Assert.Equal(8, layout.Statics.Count(s => s.Kind == PerfStaticKind.Track));
+        var more = Compile(Config("stacked", "cpu.cores:bar"), cores: 16);
+        Assert.True(more.Width > layout.Width);
+    }
+
+    [Fact]
+    public void An_empty_config_has_no_slots_and_no_area_to_speak_of()
+    {
+        var layout = Compile(Config("stacked"));
+        Assert.Empty(layout.Slots);
+        Assert.True(layout.Width <= 4 && layout.Height <= 4);
+    }
+
+    // ---- strip
+
+    [Fact]
+    public void The_strip_is_one_line_with_group_tags_and_separators()
+    {
+        var layout = Compile(Config("strip", "fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "ram.used"));
+        var tags = layout.Statics.Where(s => s.Kind == PerfStaticKind.Text).Select(s => s.Text).ToArray();
+        Assert.Equal(new[] { "FPS", "GPU", "CPU", "RAM" }, tags);
+        Assert.Equal(3, layout.Statics.Count(s => s.Kind == PerfStaticKind.Separator));
+        var lines = layout.Slots.Select(s => s.Ink.Top).Distinct().Count();
+        Assert.Equal(1, lines);
+        Assert.Equal(PerfShape.FrameGraph, Slot(layout, 2).Shape);
+        Assert.True(Slot(layout, 2).ShapeRect.Width < 140);
+        Assert.Equal(56, layout.FrameGraphWidth);
+    }
+
+    [Fact]
+    public void Strip_items_read_left_to_right_in_order()
+    {
+        var layout = Compile(Config("strip", "gpu.load", "gpu.temp", "cpu.load", "ram.used:bar"));
+        var rights = layout.Slots.Select(s => s.ValueRight).ToArray();
+        Assert.Equal(rights.OrderBy(r => r), rights);
+        Assert.True(layout.Height < Compile(Config("stacked", "gpu.load", "gpu.temp", "cpu.load", "ram.used:bar")).Height);
+    }
+
+    [Fact]
+    public void The_strip_with_the_plate_is_padded_and_tight()
+    {
+        var bare = Compile(Config("strip", "fps", "gpu.load"));
+        var plated = Compile(Config("strip", "fps", "gpu.load") with { Plate = true });
+        Assert.Equal(bare.Width + 12, plated.Width);
+        Assert.Equal(bare.Height + 12, plated.Height);
+    }
+
+    [Fact]
+    public void Overlapping_slots_are_neighbors_and_distant_ones_are_not()
+    {
+        var layout = Compile(Config("stacked", "gpu.load", "gpu.temp", "cpu.load"));
+        foreach (var slot in layout.Slots)
+            foreach (var n in slot.Neighbors)
+                Assert.Contains(Array.IndexOf(layout.Slots, slot), layout.Slots[n].Neighbors);
+        Assert.DoesNotContain(2, layout.Slots[0].Neighbors);
+    }
+
+    // ---- placement
+
+    [Theory]
+    [InlineData(0, 10, 10)]
+    [InlineData(1, 860, 10)]
+    [InlineData(2, 1920 - 10 - 200, 10)]
+    [InlineData(3, 10, 1040 - 10 - 100)]
+    [InlineData(4, 860, 1040 - 10 - 100)]
+    [InlineData(5, 1920 - 10 - 200, 1040 - 10 - 100)]
+    public void Anchors_inset_by_the_margin(int corner, int x, int y)
+    {
+        Assert.Equal((x, y), PerfOverlayLayout.Place((PerfCorner)corner, new PerfRect(0, 0, 1920, 1040), 200, 100, 10, 10));
+    }
+
+    [Fact]
+    public void Offsets_move_inward_from_the_anchored_edges()
+    {
+        var area = new PerfRect(0, 0, 1920, 1040);
+        Assert.Equal((50, 70), PerfOverlayLayout.Place(PerfCorner.TopLeft, area, 200, 100, 50, 70));
+        Assert.Equal((1920 - 50 - 200, 1040 - 70 - 100), PerfOverlayLayout.Place(PerfCorner.BottomRight, area, 200, 100, 50, 70));
+        Assert.Equal((860, 70), PerfOverlayLayout.Place(PerfCorner.TopCenter, area, 200, 100, 50, 70));
+    }
+
+    [Fact]
+    public void Anchors_follow_a_secondary_display_origin()
+    {
+        Assert.Equal((-1910, 10), PerfOverlayLayout.Place(PerfCorner.TopLeft, new PerfRect(-1920, 0, 0, 1080), 200, 100, 10, 10));
     }
 }
 
@@ -179,9 +318,19 @@ public class PerfGraphTests
     [Fact]
     public void Median_of_even_and_odd_runs()
     {
-        Assert.Equal(2, PerfGraph.Median(new[] { 3f, 1f, 2f }));
-        Assert.Equal(2.5, PerfGraph.Median(new[] { 4f, 1f, 2f, 3f }));
-        Assert.Equal(0, PerfGraph.Median(Array.Empty<float>()));
+        var scratch = new float[PerfGraph.MaxFrames];
+        Assert.Equal(2, PerfGraph.Median(new[] { 3f, 1f, 2f }, scratch));
+        Assert.Equal(2.5, PerfGraph.Median(new[] { 4f, 1f, 2f, 3f }, scratch));
+        Assert.Equal(0, PerfGraph.Median(Array.Empty<float>(), scratch));
+    }
+
+    [Theory]
+    [InlineData(true, 10, 100)]
+    [InlineData(false, 5, 20)]
+    [InlineData(false, 40, 50)]
+    public void A_history_graph_tops_at_a_round_step_above_its_peak(bool percent, float peak, float expected)
+    {
+        Assert.Equal(expected, PerfGraph.HistoryTop(percent, peak));
     }
 }
 
@@ -210,7 +359,7 @@ public class PerfRasterTests
         var half = PerfRaster.Over(0, 0xFFFFFFFF, 128);
         Assert.Equal(128u, half >> 24);
         Assert.Equal(128u, (half >> 16) & 0xFF);
-        Assert.Equal(0x73000000u, PerfRaster.Over(0, PerfRaster.Plate, 255));
+        Assert.Equal(0x72000000u, PerfRaster.Over(0, PerfRaster.WithOpacity(0, 45), 255));
     }
 
     [Fact]
@@ -227,17 +376,17 @@ public class PerfRasterTests
     public void Round_rect_corners_are_transparent_and_the_middle_is_filled()
     {
         var px = new uint[20 * 20];
-        PerfRaster.FillRoundRect(px, 20, new PerfRect(0, 0, 20, 20), 6, PerfRaster.Plate);
+        PerfRaster.FillRoundRect(px, 20, new PerfRect(0, 0, 20, 20), 6, PerfRaster.WithOpacity(0, 45));
         Assert.Equal(0u, px[0]);
-        Assert.Equal(0x73000000u, px[10 * 20 + 10]);
+        Assert.Equal(0x72000000u, px[10 * 20 + 10]);
     }
 
     // A 6x6 glyph block, outlined the way the window draws text, read over pure white and pure black.
     [Theory]
-    [InlineData(PerfRaster.Value)]
+    [InlineData(PerfOverlayConfig.DefaultValueColor)]
     [InlineData(PerfRaster.Warn)]
     [InlineData(PerfRaster.Critical)]
-    [InlineData(PerfRaster.Label)]
+    [InlineData(PerfOverlayConfig.DefaultLabelColor)]
     public void Outlined_text_reads_over_white_and_black(uint fill)
     {
         const int size = 12;

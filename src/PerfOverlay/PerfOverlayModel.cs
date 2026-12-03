@@ -1,204 +1,253 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 
 namespace Nexus.Overlay.PerfOverlay;
 
-internal enum PerfCorner { TopLeft, TopRight, BottomLeft, BottomRight }
+internal enum PerfCorner { TopLeft, TopCenter, TopRight, BottomLeft, BottomCenter, BottomRight }
 
-internal enum PerfRow { Gpu, Cpu, Ram, Fps, Frametime }
+internal enum PerfLayoutKind { Stacked, Strip }
 
-/// <summary>A cell that only shows while its detail setting is on.</summary>
-internal enum PerfDetail { None, Clock, Power }
+internal enum PerfShow { Number, Bar, Graph }
+
+internal enum PerfGraphSize { Small, Medium, Large }
+
+internal enum PerfGroup { Fps, Gpu, Cpu, Memory, System }
 
 internal enum PerfLevel { Ok, Warn, Critical }
 
-/// <summary>The perfOverlay block of /overlay/state, normalized.</summary>
+/// <summary>How a metric's reading becomes text; every format writes at most <see cref="PerfFormat.MaxChars"/> characters.</summary>
+internal enum PerfValueFormat { Whole, Percent, Tenths, Time }
+
+/// <summary>What the overlay knows about one catalog metric: where it groups, its unit, and the widest text its column reserves.</summary>
+internal sealed record PerfMetricInfo(string Id, PerfGroup Group, string ColumnKey, string Unit, string Template, PerfValueFormat Format)
+{
+    public bool IsFrametime => Id == PerfMetrics.FrametimeId;
+    public bool IsCores => Id == PerfMetrics.CoresId;
+    public bool IsClock => Id == PerfMetrics.TimeId;
+}
+
+/// <summary>The metrics the overlay can draw, keyed by the service's catalog ids. An id it does not know (a newer service) is skipped.</summary>
+internal static class PerfMetrics
+{
+    public const string FrametimeId = "frametime";
+    public const string CoresId = "cpu.cores";
+    public const string TimeId = "system.time";
+
+    private static readonly PerfMetricInfo[] All =
+    {
+        new("fps", PerfGroup.Fps, "fps", "", "999", PerfValueFormat.Whole),
+        new("fps.low1", PerfGroup.Fps, "low1", "1%", "999", PerfValueFormat.Whole),
+        new("fps.avg", PerfGroup.Fps, "avg", "AVG", "999", PerfValueFormat.Whole),
+        new(FrametimeId, PerfGroup.Fps, "frametime", "ms", "99.9", PerfValueFormat.Tenths),
+        new("gpu.load", PerfGroup.Gpu, "load", "%", "100", PerfValueFormat.Percent),
+        new("gpu.temp", PerfGroup.Gpu, "temp", "°C", "100", PerfValueFormat.Whole),
+        new("gpu.hotspot", PerfGroup.Gpu, "hotspot", "°C HOT", "100", PerfValueFormat.Whole),
+        new("gpu.memtemp", PerfGroup.Gpu, "memtemp", "°C MEM", "100", PerfValueFormat.Whole),
+        new("gpu.clock", PerfGroup.Gpu, "clock", "MHz", "9999", PerfValueFormat.Whole),
+        new("gpu.power", PerfGroup.Gpu, "power", "W", "99.9", PerfValueFormat.Tenths),
+        new("gpu.vram", PerfGroup.Gpu, "vram", "MB", "99999", PerfValueFormat.Whole),
+        new("gpu.fan", PerfGroup.Gpu, "fan", "RPM", "9999", PerfValueFormat.Whole),
+        new("cpu.load", PerfGroup.Cpu, "load", "%", "100", PerfValueFormat.Percent),
+        new("cpu.temp", PerfGroup.Cpu, "temp", "°C", "100", PerfValueFormat.Whole),
+        new("cpu.clock", PerfGroup.Cpu, "clock", "MHz", "9999", PerfValueFormat.Whole),
+        new("cpu.power", PerfGroup.Cpu, "power", "W", "99.9", PerfValueFormat.Tenths),
+        new(CoresId, PerfGroup.Cpu, "cores", "", "", PerfValueFormat.Percent),
+        new("ram.used", PerfGroup.Memory, "used", "MB", "99999", PerfValueFormat.Whole),
+        new(TimeId, PerfGroup.System, "time", "", "00:00", PerfValueFormat.Time),
+    };
+
+    private static readonly Dictionary<string, PerfMetricInfo> ById = Index();
+
+    private static Dictionary<string, PerfMetricInfo> Index()
+    {
+        var map = new Dictionary<string, PerfMetricInfo>(StringComparer.Ordinal);
+        foreach (var m in All) map[m.Id] = m;
+        return map;
+    }
+
+    public static PerfMetricInfo? Find(string? id) => id is not null && ById.TryGetValue(id, out var m) ? m : null;
+
+    /// <summary>The label a group's first line carries.</summary>
+    public static string GroupLabel(PerfGroup group) => group switch
+    {
+        PerfGroup.Fps => "FPS",
+        PerfGroup.Gpu => "GPU",
+        PerfGroup.Cpu => "CPU",
+        PerfGroup.Memory => "RAM",
+        _ => "",
+    };
+}
+
+/// <summary>One configured item: its metric (null when the id is unknown), how it is drawn, and its own color if it has one.</summary>
+internal sealed record PerfItemConfig(string Id, PerfMetricInfo? Metric, PerfShow Show, uint? Color);
+
+/// <summary>The perfOverlay block of /overlay/state, normalized. Compared by value so an unchanged poll never recompiles the layout.</summary>
 internal sealed record PerfOverlayConfig
 {
     public const int MinScalePercent = 50;
     public const int MaxScalePercent = 200;
+    public const int MaxOffsetPx = 400;
+    public const uint DefaultValueColor = 0xFFFF8A1F;
+    public const uint DefaultLabelColor = 0xFFC9CED8;
 
     public bool Enabled { get; init; }
-    public PerfCorner Corner { get; init; }
     public string DisplayId { get; init; } = "";
-    public int ScalePercent { get; init; } = 100;
-    public bool ShowGpu { get; init; } = true;
-    public bool ShowCpu { get; init; } = true;
-    public bool ShowRam { get; init; } = true;
-    public bool ShowFps { get; init; } = true;
-    public bool ShowFrametime { get; init; } = true;
-    public bool ShowClock { get; init; } = true;
-    public bool ShowPower { get; init; } = true;
-    public bool Plate { get; init; }
     public bool HideFromCapture { get; init; }
+    public PerfCorner Corner { get; init; }
+    public int OffsetX { get; init; }
+    public int OffsetY { get; init; }
+    public int ScalePercent { get; init; } = 100;
+    public PerfLayoutKind Layout { get; init; }
+    public uint ValueColor { get; init; } = DefaultValueColor;
+    public uint LabelColor { get; init; } = DefaultLabelColor;
+    public bool Outline { get; init; } = true;
+    public bool Plate { get; init; }
+    public int PlateOpacity { get; init; } = 60;
+    public uint PlateColor { get; init; } = 0xFF000000;
+    public bool ThresholdColors { get; init; } = true;
+    public PerfGraphSize GraphSize { get; init; } = PerfGraphSize.Medium;
+    public PerfItemConfig[] Items { get; init; } = Array.Empty<PerfItemConfig>();
+
+    public bool Equals(PerfOverlayConfig? other)
+    {
+        if (other is null) return false;
+        if (ReferenceEquals(this, other)) return true;
+        return Enabled == other.Enabled && DisplayId == other.DisplayId && HideFromCapture == other.HideFromCapture
+            && Corner == other.Corner && OffsetX == other.OffsetX && OffsetY == other.OffsetY && ScalePercent == other.ScalePercent
+            && Layout == other.Layout && ValueColor == other.ValueColor && LabelColor == other.LabelColor
+            && Outline == other.Outline && Plate == other.Plate && PlateOpacity == other.PlateOpacity
+            && PlateColor == other.PlateColor && ThresholdColors == other.ThresholdColors && GraphSize == other.GraphSize
+            && Items.AsSpan().SequenceEqual(other.Items);
+    }
+
+    public override int GetHashCode()
+    {
+        var h = new HashCode();
+        h.Add(Enabled);
+        h.Add(DisplayId);
+        h.Add(Corner);
+        h.Add(Layout);
+        h.Add(ScalePercent);
+        h.Add(Items.Length);
+        return h.ToHashCode();
+    }
+
+    /// <summary>Whether two configs compile to the same layout and atlas; a move, display change or capture flag does not.</summary>
+    public bool SameLook(PerfOverlayConfig other) =>
+        Layout == other.Layout && ValueColor == other.ValueColor && LabelColor == other.LabelColor
+        && Outline == other.Outline && Plate == other.Plate && PlateOpacity == other.PlateOpacity
+        && PlateColor == other.PlateColor && ThresholdColors == other.ThresholdColors && GraphSize == other.GraphSize
+        && ScalePercent == other.ScalePercent && Items.AsSpan().SequenceEqual(other.Items);
 
     public static PerfOverlayConfig From(PerfOverlayState? s)
     {
         if (s is null) return new PerfOverlayConfig();
+        var items = new List<PerfItemConfig>(s.Items?.Count ?? 0);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in s.Items ?? new List<PerfItemState>())
+        {
+            if (item is null || !seen.Add(item.Id ?? "")) continue;
+            items.Add(new PerfItemConfig(item.Id ?? "", PerfMetrics.Find(item.Id), ParseShow(item.Show), ParseColor(item.Color)));
+        }
         return new PerfOverlayConfig
         {
             Enabled = s.Enabled,
+            DisplayId = s.DisplayId ?? "",
+            HideFromCapture = s.HideFromCapture,
             Corner = s.Corner switch
             {
+                "top-center" => PerfCorner.TopCenter,
                 "top-right" => PerfCorner.TopRight,
                 "bottom-left" => PerfCorner.BottomLeft,
+                "bottom-center" => PerfCorner.BottomCenter,
                 "bottom-right" => PerfCorner.BottomRight,
                 _ => PerfCorner.TopLeft,
             },
-            DisplayId = s.DisplayId ?? "",
+            OffsetX = Math.Clamp(s.OffsetX, 0, MaxOffsetPx),
+            OffsetY = Math.Clamp(s.OffsetY, 0, MaxOffsetPx),
             ScalePercent = Math.Clamp(s.ScalePercent, MinScalePercent, MaxScalePercent),
-            ShowGpu = s.ShowGpu,
-            ShowCpu = s.ShowCpu,
-            ShowRam = s.ShowRam,
-            ShowFps = s.ShowFps,
-            ShowFrametime = s.ShowFrametime,
-            ShowClock = s.ShowClock,
-            ShowPower = s.ShowPower,
+            Layout = s.Layout == "strip" ? PerfLayoutKind.Strip : PerfLayoutKind.Stacked,
+            ValueColor = ParseColor(s.ValueColor) ?? DefaultValueColor,
+            LabelColor = ParseColor(s.LabelColor) ?? DefaultLabelColor,
+            Outline = s.Outline,
             Plate = s.Plate,
-            HideFromCapture = s.HideFromCapture,
+            PlateOpacity = Math.Clamp(s.PlateOpacity, 0, 100),
+            PlateColor = ParseColor(s.PlateColor) ?? 0xFF000000,
+            ThresholdColors = s.ThresholdColors,
+            GraphSize = s.GraphSize switch
+            {
+                "small" => PerfGraphSize.Small,
+                "large" => PerfGraphSize.Large,
+                _ => PerfGraphSize.Medium,
+            },
+            Items = items.ToArray(),
         };
     }
-}
 
-/// <summary>One value column of a row: its unit and the widest text it reserves room for.</summary>
-internal readonly record struct PerfCellSpec(string Unit, string Template, PerfDetail Detail = PerfDetail.None);
-
-internal sealed record PerfRowSpec(PerfRow Row, string Label, PerfCellSpec[] Cells);
-
-/// <summary>A cell as drawn; an empty Text has no reading (or its detail is off) and leaves its column blank.</summary>
-internal readonly record struct PerfCell(string Text, string Unit, string Template, PerfLevel Level);
-
-internal sealed record PerfRowView(PerfRow Row, string Label, PerfCell[] Cells)
-{
-    /// <summary>Changes exactly when the row's pixels do (the graph row adds its frame times separately).</summary>
-    public string Signature
+    private static PerfShow ParseShow(string? show) => show switch
     {
-        get
-        {
-            var parts = new string[Cells.Length + 1];
-            parts[0] = Label;
-            for (var i = 0; i < Cells.Length; i++)
-                parts[i + 1] = $"{Cells[i].Text}|{Cells[i].Unit}|{(int)Cells[i].Level}";
-            return string.Join('\u001f', parts);
-        }
+        "bar" => PerfShow.Bar,
+        "graph" => PerfShow.Graph,
+        _ => PerfShow.Number,
+    };
+
+    /// <summary>"#RRGGBB" to opaque 0xFFRRGGBB; null for anything else.</summary>
+    public static uint? ParseColor(string? hex)
+    {
+        if (hex is null || hex.Length != 7 || hex[0] != '#') return null;
+        return uint.TryParse(hex.AsSpan(1), System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture, out var rgb)
+            ? 0xFF000000u | rgb
+            : null;
     }
 }
 
-/// <summary>Everything one overlay tick draws.</summary>
-internal sealed class PerfOverlayFrame
-{
-    public List<PerfRowView> Rows { get; } = new();
-    /// <summary>Newest frame times in ms, oldest first; empty without the graph row.</summary>
-    public float[] FrameTimesMs { get; init; } = Array.Empty<float>();
-    public double MedianMs { get; init; }
-}
-
-/// <summary>
-/// The rows and values the overlay can show, as one declarative list; which
-/// rows and details are on is data (<see cref="Shows(PerfRow, PerfOverlayConfig)"/>),
-/// so a detail-level preset maps onto it in one place.
-/// </summary>
-internal static class PerfOverlayRows
-{
-    private static readonly PerfCellSpec[] DeviceCells =
-    {
-        new("°C", "100"),
-        new("%", "100"),
-        new("MHz", "9999", PerfDetail.Clock),
-        new("W", "99.9", PerfDetail.Power),
-    };
-
-    public static readonly PerfRowSpec[] All =
-    {
-        new(PerfRow.Gpu, "GPU", DeviceCells),
-        new(PerfRow.Cpu, "CPU", DeviceCells),
-        new(PerfRow.Ram, "RAM", new[] { new PerfCellSpec("MB", "99999") }),
-        new(PerfRow.Fps, "FPS", new[] { new PerfCellSpec("", "999"), new PerfCellSpec("1%", "999"), new PerfCellSpec("AVG", "999") }),
-        new(PerfRow.Frametime, "", new[] { new PerfCellSpec("ms", "99.9") }),
-    };
-
-    public static bool Shows(PerfRow row, PerfOverlayConfig c) => row switch
-    {
-        PerfRow.Gpu => c.ShowGpu,
-        PerfRow.Cpu => c.ShowCpu,
-        PerfRow.Ram => c.ShowRam,
-        PerfRow.Fps => c.ShowFps,
-        PerfRow.Frametime => c.ShowFrametime,
-        _ => false,
-    };
-
-    public static bool Shows(PerfDetail detail, PerfOverlayConfig c) => detail switch
-    {
-        PerfDetail.Clock => c.ShowClock,
-        PerfDetail.Power => c.ShowPower,
-        _ => true,
-    };
-
-    /// <summary>The rows to draw for one feed; a row whose source has no data is left out.</summary>
-    public static PerfOverlayFrame Build(PerfOverlayConfig c, PerfFeed? feed)
-    {
-        var fps = feed?.Fps;
-        var frame = new PerfOverlayFrame
-        {
-            FrameTimesMs = c.ShowFrametime && fps is not null ? fps.FrameTimesMs ?? Array.Empty<float>() : Array.Empty<float>(),
-            MedianMs = fps?.MedianMs ?? 0,
-        };
-        if (feed is null) return frame;
-        foreach (var spec in All)
-        {
-            if (!Shows(spec.Row, c)) continue;
-            (string Text, PerfLevel Level)[]? values = spec.Row switch
-            {
-                PerfRow.Gpu => Device(feed.Gpu),
-                PerfRow.Cpu => Device(feed.Cpu),
-                PerfRow.Ram => feed.Ram is { } ram ? new[] { (PerfFormat.Whole(ram.UsedMb), PerfFormat.Level(ram.Level)) } : null,
-                PerfRow.Fps => fps is null ? null : new[]
-                {
-                    (PerfFormat.Whole(fps.Fps), PerfLevel.Ok),
-                    (PerfFormat.Whole(fps.Low1Fps), PerfLevel.Ok),
-                    (PerfFormat.Whole(fps.AvgFps), PerfLevel.Ok),
-                },
-                PerfRow.Frametime => fps is null ? null : new[] { (PerfFormat.Tenths(fps.FrameMs), PerfLevel.Ok) },
-                _ => null,
-            };
-            if (values is null) continue;
-            var cells = new PerfCell[spec.Cells.Length];
-            for (var i = 0; i < cells.Length; i++)
-            {
-                var cell = spec.Cells[i];
-                var (text, level) = i < values.Length && Shows(cell.Detail, c) ? values[i] : ("", PerfLevel.Ok);
-                cells[i] = new PerfCell(text, cell.Unit, cell.Template, level);
-            }
-            frame.Rows.Add(new PerfRowView(spec.Row, spec.Label, cells));
-        }
-        return frame;
-    }
-
-    private static (string, PerfLevel)[]? Device(PerfDevice? d) => d is null ? null : new[]
-    {
-        (PerfFormat.Whole(d.TempC), PerfFormat.Level(d.TempLevel)),
-        (PerfFormat.Percent(d.LoadPct), PerfLevel.Ok),
-        (PerfFormat.Whole(d.ClockMhz), PerfLevel.Ok),
-        (PerfFormat.Tenths(d.PowerW), PerfLevel.Ok),
-    };
-}
-
+/// <summary>Writes readings as text into caller buffers, so a tick formats nothing on the heap.</summary>
 internal static class PerfFormat
 {
-    public static string Whole(double? v) =>
-        v is { } x && double.IsFinite(x) ? Math.Round(Math.Max(0, x), MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture) : "";
+    /// <summary>Longest text any format writes: five digits and a sign-free decimal or a clock.</summary>
+    public const int MaxChars = 12;
 
-    public static string Percent(double? v) => v is { } x && double.IsFinite(x) ? Whole(Math.Clamp(x, 0, 100)) : "";
+    public static int Write(PerfValueFormat format, double value, Span<char> dest) => format switch
+    {
+        PerfValueFormat.Percent => Whole(Math.Clamp(double.IsFinite(value) ? value : 0, 0, 100), dest),
+        PerfValueFormat.Tenths => Tenths(value, dest),
+        _ => Whole(value, dest),
+    };
+
+    public static int Whole(double value, Span<char> dest)
+    {
+        if (!double.IsFinite(value)) return 0;
+        var n = (long)Math.Round(Math.Max(0, Math.Min(value, 99_999_999)), MidpointRounding.AwayFromZero);
+        return n.TryFormat(dest, out var written, default, System.Globalization.CultureInfo.InvariantCulture) ? written : 0;
+    }
 
     /// <summary>One decimal below 100, whole numbers above, so the text stays within four glyphs.</summary>
-    public static string Tenths(double? v)
+    public static int Tenths(double value, Span<char> dest)
     {
-        if (v is not { } x || !double.IsFinite(x)) return "";
-        x = Math.Max(0, x);
-        return Math.Round(x, 1, MidpointRounding.AwayFromZero) < 100
-            ? x.ToString("0.0", CultureInfo.InvariantCulture)
-            : Whole(x);
+        if (!double.IsFinite(value)) return 0;
+        var x = Math.Max(0, Math.Min(value, 99_999_999));
+        var tenths = (long)Math.Round(x * 10, MidpointRounding.AwayFromZero);
+        if (tenths >= 1000) return Whole(x, dest);
+        if (dest.Length < 4) return 0;
+        var whole = tenths / 10;
+        var n = 0;
+        if (whole >= 10) dest[n++] = (char)('0' + whole / 10);
+        dest[n++] = (char)('0' + whole % 10);
+        dest[n++] = '.';
+        dest[n++] = (char)('0' + tenths % 10);
+        return n;
+    }
+
+    /// <summary>"HH:mm".</summary>
+    public static int Time(DateTime local, Span<char> dest)
+    {
+        if (dest.Length < 5) return 0;
+        dest[0] = (char)('0' + local.Hour / 10);
+        dest[1] = (char)('0' + local.Hour % 10);
+        dest[2] = ':';
+        dest[3] = (char)('0' + local.Minute / 10);
+        dest[4] = (char)('0' + local.Minute % 10);
+        return 5;
     }
 
     public static PerfLevel Level(string? level) => level switch
@@ -207,6 +256,159 @@ internal static class PerfFormat
         "critical" => PerfLevel.Critical,
         _ => PerfLevel.Ok,
     };
+}
+
+/// <summary>
+/// The live state of one configured item between ticks: the text last drawn, its level, bar fill, and rolling history.
+/// <see cref="Apply"/> reports whether anything the item draws changed, so a tick repaints only those items.
+/// </summary>
+internal sealed class PerfItemRuntime
+{
+    /// <summary>One-second samples kept for a non-frame-time graph.</summary>
+    public const int HistorySize = 60;
+    public const int MaxCores = 64;
+
+    private readonly char[] _text = new char[PerfFormat.MaxChars];
+    private readonly float[] _history = new float[HistorySize];
+    private readonly float[] _cores = new float[MaxCores];
+    private readonly float[] _frames = new float[PerfGraph.MaxFrames];
+    private int _historyCount;
+    private int _historyHead;
+    private int _textLength;
+    private int _coreCount;
+    private int _frameCount;
+    private float _frameMedian;
+
+    public bool Present { get; private set; }
+    public PerfLevel Level { get; private set; }
+    /// <summary>The bar's fill as a 0..1 fraction of its capacity.</summary>
+    public float Fill { get; private set; }
+    public float Value { get; private set; }
+    /// <summary>Something drawn changed since <see cref="MarkDrawn"/>.</summary>
+    public bool Changed { get; private set; }
+
+    public ReadOnlySpan<char> Text => _text.AsSpan(0, _textLength);
+    public int CoreCount => _coreCount;
+    public ReadOnlySpan<float> Cores => _cores.AsSpan(0, _coreCount);
+    public int HistoryCount => _historyCount;
+    public ReadOnlySpan<float> Frames => _frames.AsSpan(0, _frameCount);
+    public float FrameMedian => _frameMedian;
+
+    public float History(int index) => _history[(_historyHead + index) % HistorySize];
+
+    public void MarkDrawn() => Changed = false;
+
+    public void ForceRedraw() => Changed = true;
+
+    /// <summary>
+    /// Takes this tick's reading. <paramref name="reading"/> is null when the service sent none; the clock needs none.
+    /// Returns whether the item's presence or anything it draws changed.
+    /// </summary>
+    public bool Apply(PerfItemConfig item, PerfReading? reading, PerfFeed? feed, DateTime now)
+    {
+        var metric = item.Metric;
+        if (metric is null) return Set(false);
+        Span<char> buffer = stackalloc char[PerfFormat.MaxChars];
+        var changed = false;
+        var length = 0;
+        var present = false;
+        var level = PerfLevel.Ok;
+        var fill = 0f;
+        float value = 0;
+
+        if (metric.IsClock)
+        {
+            length = PerfFormat.Time(now, buffer);
+            present = true;
+        }
+        else if (reading?.V is { } v && double.IsFinite(v))
+        {
+            present = true;
+            value = (float)v;
+            length = PerfFormat.Write(metric.Format, v, buffer);
+            level = PerfFormat.Level(reading.Level);
+            if (item.Show == PerfShow.Bar)
+            {
+                var capacity = reading.Total is { } t && t > 0 ? t : 100;
+                fill = (float)Math.Clamp(v / capacity, 0, 1);
+            }
+        }
+
+        if (metric.IsCores)
+        {
+            var cores = reading?.Cores;
+            var count = Math.Min(cores?.Length ?? 0, MaxCores);
+            present = count > 0;
+            if (count != _coreCount) changed = true;
+            for (var i = 0; i < count; i++)
+            {
+                var c = (float)Math.Clamp(double.IsFinite(cores![i]) ? cores[i] : 0, 0, 100);
+                if (Math.Abs(c - _cores[i]) >= 0.5f) changed = true;
+                _cores[i] = c;
+            }
+            _coreCount = count;
+        }
+
+        if (metric.IsFrametime && item.Show == PerfShow.Graph && feed is not null)
+        {
+            var times = feed.FrameTimesMs ?? Array.Empty<float>();
+            var count = Math.Min(times.Length, _frames.Length);
+            var start = times.Length - count;
+            if (count != _frameCount || !times.AsSpan(start, count).SequenceEqual(_frames.AsSpan(0, count))) changed = true;
+            times.AsSpan(start, count).CopyTo(_frames);
+            _frameCount = count;
+            _frameMedian = feed.MedianMs is { } m && double.IsFinite(m) ? (float)m : 0;
+        }
+
+        if (present && item.Show == PerfShow.Graph && !metric.IsFrametime)
+        {
+            // A graph moves every tick: one more sample, so it always repaints.
+            if (_historyCount < HistorySize)
+            {
+                _history[(_historyHead + _historyCount) % HistorySize] = value;
+                _historyCount++;
+            }
+            else
+            {
+                _history[_historyHead] = value;
+                _historyHead = (_historyHead + 1) % HistorySize;
+            }
+            changed = true;
+        }
+
+        if (!buffer[..length].SequenceEqual(_text.AsSpan(0, _textLength))) changed = true;
+        buffer[..length].CopyTo(_text);
+        _textLength = length;
+        if (level != Level) changed = true;
+        Level = level;
+        if (Math.Abs(fill - Fill) > 0.0001f) changed = true;
+        Fill = fill;
+        Value = value;
+        if (present != Present) changed = true;
+        Present = present;
+        if (changed) Changed = true;
+        return changed;
+    }
+
+    private bool Set(bool present)
+    {
+        var changed = present != Present;
+        Present = present;
+        if (changed) Changed = true;
+        return changed;
+    }
+
+    /// <summary>Forgets history and drawn state, for a config change.</summary>
+    public void Reset()
+    {
+        _historyCount = 0;
+        _historyHead = 0;
+        _textLength = 0;
+        _coreCount = 0;
+        _frameCount = 0;
+        Present = false;
+        Changed = true;
+    }
 }
 
 internal static class PerfVisibility

@@ -47,10 +47,13 @@ internal sealed unsafe class PerfGlyphAtlas : IDisposable
     public double Scale { get; }
     public int OutlineRadius { get; }
 
-    public PerfGlyphAtlas(double scale)
+    public bool Outlined { get; }
+
+    public PerfGlyphAtlas(double scale, bool outlined)
     {
         Scale = scale;
-        OutlineRadius = PerfOverlayLayout.Outline(scale);
+        Outlined = outlined;
+        OutlineRadius = outlined ? PerfOverlayLayout.Outline(scale) : 0;
         _dc = CreateCompatibleDC(IntPtr.Zero);
         SetBkMode(_dc, 1 /* TRANSPARENT */);
         SetTextColor(_dc, 0x00FFFFFF);
@@ -61,11 +64,19 @@ internal sealed unsafe class PerfGlyphAtlas : IDisposable
 
     public PerfFontMetrics Metrics(PerfFont font) => _faces[(int)font].Metrics;
 
-    public int Measure(PerfFont font, string text)
+    public int Measure(PerfFont font, string text) => Measure(font, text.AsSpan());
+
+    public int Measure(PerfFont font, ReadOnlySpan<char> text)
     {
         var width = 0;
         foreach (var c in text) width += Glyph(font, c).Advance;
         return width;
+    }
+
+    /// <summary>Rasterizes everything a value can print, so no tick rasterizes a glyph.</summary>
+    public void Prewarm()
+    {
+        foreach (var c in "0123456789.:") Glyph(PerfFont.Value, c);
     }
 
     public PerfGlyph Glyph(PerfFont font, char c)
@@ -162,11 +173,14 @@ internal sealed unsafe class PerfGlyphAtlas : IDisposable
         glyph.FillW = fw;
         glyph.FillH = fh;
         glyph.Fill = fill;
-        glyph.Outline = PerfRaster.Dilate(fill, fw, fh, r);
-        glyph.LineX = glyph.FillX - r;
-        glyph.LineY = glyph.FillY - r;
-        glyph.LineW = fw + 2 * r;
-        glyph.LineH = fh + 2 * r;
+        if (r > 0)
+        {
+            glyph.Outline = PerfRaster.Dilate(fill, fw, fh, r);
+            glyph.LineX = glyph.FillX - r;
+            glyph.LineY = glyph.FillY - r;
+            glyph.LineW = fw + 2 * r;
+            glyph.LineH = fh + 2 * r;
+        }
         return glyph;
     }
 

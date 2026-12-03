@@ -42,14 +42,21 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private bool _cadenceArmed;
 
     private PerfGlyphAtlas? _atlas;
-    private PerfOverlayLayout? _layout;
-    private string[] _rowSignatures = Array.Empty<string>();
-    private float[] _graphTimes = Array.Empty<float>();
+    private PerfCompiledLayout? _layout;
+    private PerfLayoutKey _key;
+    private PerfItemRuntime[] _items = Array.Empty<PerfItemRuntime>();
+    private bool[] _present = Array.Empty<bool>();
+    private bool[] _widen = Array.Empty<bool>();
+    private bool[] _changed = Array.Empty<bool>();
+    private bool[] _dirty = Array.Empty<bool>();
+    private bool _wantsFrameGraph;
+    private readonly float[] _scratch = new float[PerfGraph.MaxFrames];
+    private readonly Action _tickAction;
     private IntPtr _memDc;
     private IntPtr _surface;
     private IntPtr _oldSurface;
     private uint* _pixels;
-    private uint[] _background = Array.Empty<uint>();
+    private uint[] _base = Array.Empty<uint>();
     private bool _shown;
     private int _feedMisses;
     private IntPtr _gameMonitor;
@@ -61,6 +68,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     {
         _controller = controller;
         _fetch = fetch;
+        _tickAction = Tick;
     }
 
     /// <summary>Thread body: create the window, pump its messages until WM_QUIT, tear down.</summary>
@@ -127,7 +135,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         switch (msg)
         {
             case Native.WM_TIMER when wParam == (IntPtr)(long)TickTimer.ToUInt64():
-                Guard(Tick);
+                Guard(_tickAction);
                 return IntPtr.Zero;
             case WmApplyConfig:
                 if (_controller.Current() is { } config) Guard(() => ApplyConfig(config));
@@ -184,7 +192,20 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         if (first || old.HideFromCapture != config.HideFromCapture)
             SetWindowDisplayAffinity(_hwnd, config.HideFromCapture ? WdaExcludeFromCapture : WdaNone);
         if (!first && old.DisplayId != config.DisplayId) _displays = null;
-        _layout = null;
+        if (first || !old.Items.AsSpan().SequenceEqual(config.Items))
+        {
+            _items = new PerfItemRuntime[config.Items.Length];
+            for (var i = 0; i < _items.Length; i++) _items[i] = new PerfItemRuntime();
+            _present = new bool[_items.Length];
+            _widen = new bool[_items.Length];
+            _wantsFrameGraph = false;
+            foreach (var item in config.Items) _wantsFrameGraph |= item.Metric is { IsFrametime: true } && item.Show == PerfShow.Graph;
+            _layout = null;
+        }
+        else if (!old.SameLook(config))
+        {
+            _layout = null;
+        }
         Schedule(0);
     }
 
@@ -206,8 +227,8 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private void Tick()
     {
         ArmCadence();
-        var frames = PerfGraph.FramesFor(_layout?.GraphWidth is > 0 and var g ? g : 200);
-        var feed = _fetch(_config.ShowFrametime ? frames : 0);
+        var frames = PerfGraph.FramesFor(_layout?.FrameGraphWidth is > 0 and var g ? g : 200);
+        var feed = _fetch(_wantsFrameGraph ? frames : 0);
         _feedMisses = feed is null ? _feedMisses + 1 : 0;
         if (!PerfVisibility.Visible(_config, feed is not null, _shown, _feedMisses))
         {
@@ -218,7 +239,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         var foreground = Native.GetForegroundWindow();
         var fullscreen = IsFullscreen(foreground, out var foregroundMonitor);
 
-        var monitor = PickMonitor(foreground, foregroundMonitor, feed.Fps is not null && (feed.Game || fullscreen));
+        var monitor = PickMonitor(foreground, foregroundMonitor, feed.Presenting && (feed.Game || fullscreen));
         var info = new Native.MonitorInfoNative { cbSize = Marshal.SizeOf<Native.MonitorInfoNative>() };
         if (monitor == IntPtr.Zero || !Native.GetMonitorInfoW(monitor, ref info))
         {
@@ -227,22 +248,33 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         }
         var dpi = Native.GetDpiForMonitor(monitor, Native.MDT_EFFECTIVE_DPI, out var dpiX, out _) == 0 && dpiX > 0 ? dpiX : 96u;
         var scale = dpi / 96.0 * _config.ScalePercent / 100.0;
-        if (_atlas is null || _atlas.Scale != scale)
+        if (_atlas is null || _atlas.Scale != scale || _atlas.Outlined != _config.Outline)
         {
             _atlas?.Dispose();
-            _atlas = new PerfGlyphAtlas(scale);
+            _atlas = new PerfGlyphAtlas(scale, _config.Outline);
+            _atlas.Prewarm();
             _layout = null;
         }
 
-        var frame = PerfOverlayRows.Build(_config, feed);
-        var layout = PerfOverlayLayout.Compute(frame, scale, _config.Plate, _atlas.Measure, _atlas.Metrics);
-        var dirty = Render(frame, layout, out var full);
+        UpdateItems(feed);
+        var key = CurrentKey();
+        var full = _layout is null || key != _key;
+        if (full)
+        {
+            _layout = PerfOverlayLayout.Compile(_config, _present, _widen, (int)key.Cores, scale, _atlas.Measure, _atlas.Metrics);
+            _key = key;
+            _changed = new bool[_layout.Slots.Length];
+            _dirty = new bool[_layout.Slots.Length];
+        }
+        var layout = _layout!;
+        var dirty = Render(layout, full);
 
         var coversMonitor = fullscreen && foregroundMonitor == monitor;
         var area = coversMonitor ? info.rcMonitor : info.rcWork;
-        var margin = (int)Math.Round(ScreenMarginPx * dpi / 96.0);
+        var marginX = (int)Math.Round((ScreenMarginPx + _config.OffsetX) * dpi / 96.0);
+        var marginY = (int)Math.Round((ScreenMarginPx + _config.OffsetY) * dpi / 96.0);
         var (x, y) = PerfOverlayLayout.Place(_config.Corner, new PerfRect(area.Left, area.Top, area.Right, area.Bottom),
-            layout.Width, layout.Height, margin);
+            layout.Width, layout.Height, marginX, marginY);
         var moved = x != _x || y != _y;
         if (full || dirty.Height > 0 || moved)
         {
@@ -260,6 +292,32 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         {
             Raise();
         }
+    }
+
+    private void UpdateItems(PerfFeed feed)
+    {
+        var now = DateTime.Now;
+        for (var i = 0; i < _items.Length; i++)
+        {
+            var item = _config.Items[i];
+            var rt = _items[i];
+            rt.Apply(item, feed.Find(item.Id), feed, now);
+            _present[i] = rt.Present;
+            if (item.Metric is { } m && !m.IsClock && rt.Text.Length > m.Template.Length + (_widen[i] ? 1 : 0)) _widen[i] = true;
+        }
+    }
+
+    private PerfLayoutKey CurrentKey()
+    {
+        ulong present = 0, widen = 0;
+        var cores = 0;
+        for (var i = 0; i < _items.Length && i < 64; i++)
+        {
+            if (_present[i]) present |= 1UL << i;
+            if (_widen[i]) widen |= 1UL << i;
+            if (_config.Items[i].Metric is { IsCores: true }) cores = _items[i].CoreCount;
+        }
+        return new PerfLayoutKey(present, widen, cores);
     }
 
     private void Raise() => Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0,
@@ -298,8 +356,9 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         var buffer = stackalloc char[32];
         var n = Native.GetClassNameW(window, buffer, 32);
         if (n <= 0) return false;
-        var name = new string(buffer, 0, n);
-        return name is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+        var name = new ReadOnlySpan<char>(buffer, n);
+        return name.SequenceEqual("Progman") || name.SequenceEqual("WorkerW")
+            || name.SequenceEqual("Shell_TrayWnd") || name.SequenceEqual("Shell_SecondaryTrayWnd");
     }
 
     // The chosen display, else the display of the last game in front (it stays there when focus moves away), else the primary.
@@ -333,72 +392,172 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
 
     // ---------------------------------------------------------------- drawing
 
-    /// <summary>Redraws the rows whose content changed; returns their union (empty when nothing changed).</summary>
-    private PerfRect Render(PerfOverlayFrame frame, PerfOverlayLayout layout, out bool full)
+    /// <summary>Repaints the items whose content changed (all of them after a compile); returns the union of what was touched, empty when nothing was.</summary>
+    private PerfRect Render(PerfCompiledLayout layout, bool full)
     {
-        full = !PerfOverlayLayout.SameGeometry(_layout, layout) || _pixels == null;
+        var slots = layout.Slots;
         if (full)
         {
             EnsureSurface(layout.Width, layout.Height);
-            _background = new uint[layout.Width * layout.Height];
-            if (_config.Plate)
-            {
-                var radius = (int)Math.Round(6 * _atlas!.Scale);
-                PerfRaster.FillRoundRect(_background, layout.Width, new PerfRect(0, 0, layout.Width, layout.Height), radius, PerfRaster.Plate);
-            }
-            _background.AsSpan().CopyTo(Pixels(layout));
-            _rowSignatures = new string[layout.Rows.Length];
-            _graphTimes = Array.Empty<float>();
+            _base = new uint[layout.Width * layout.Height];
+            BuildBase(layout);
+            _base.AsSpan().CopyTo(Pixels(layout));
+            for (var i = 0; i < slots.Length; i++) _dirty[i] = true;
         }
-        _layout = layout;
+        else
+        {
+            for (var i = 0; i < slots.Length; i++)
+            {
+                _changed[i] = _items[slots[i].ItemIndex].Changed;
+                _dirty[i] = false;
+            }
+            for (var i = 0; i < slots.Length; i++)
+            {
+                if (!_changed[i]) continue;
+                _dirty[i] = true;
+                foreach (var n in slots[i].Neighbors) _dirty[n] = true;
+            }
+        }
 
         var pixels = Pixels(layout);
-        int dirtyTop = int.MaxValue, dirtyBottom = int.MinValue;
-        for (var i = 0; i < frame.Rows.Count; i++)
+        var union = default(PerfRect);
+        var any = false;
+        for (var i = 0; i < slots.Length; i++)
         {
-            var row = frame.Rows[i];
-            var place = layout.Rows[i];
-            var signature = row.Signature;
-            var graphChanged = row.Row == PerfRow.Frametime
-                && !frame.FrameTimesMs.AsSpan().SequenceEqual(_graphTimes);
-            if (!full && signature == _rowSignatures[i] && !graphChanged) continue;
-            _rowSignatures[i] = signature;
-            if (row.Row == PerfRow.Frametime) _graphTimes = (float[])frame.FrameTimesMs.Clone();
-
-            var band = new PerfRect(0, place.Top, layout.Width, Math.Min(layout.Height, place.Bottom));
-            for (var y = band.Top; y < band.Bottom; y++)
-                _background.AsSpan(y * layout.Width, layout.Width).CopyTo(pixels.Slice(y * layout.Width, layout.Width));
-            DrawRow(pixels, layout, row, place, band, frame, outline: true);
-            DrawRow(pixels, layout, row, place, band, frame, outline: false);
-            dirtyTop = Math.Min(dirtyTop, band.Top);
-            dirtyBottom = Math.Max(dirtyBottom, band.Bottom);
+            if (!_dirty[i]) continue;
+            var ink = slots[i].Ink;
+            for (var y = ink.Top; y < ink.Bottom; y++)
+                _base.AsSpan(y * layout.Width + ink.Left, ink.Width).CopyTo(pixels.Slice(y * layout.Width + ink.Left, ink.Width));
+            union = any ? union.Union(ink) : ink;
+            any = true;
         }
-        return dirtyTop > dirtyBottom ? default : new PerfRect(0, dirtyTop, layout.Width, dirtyBottom);
+        if (!any) return default;
+        // Two passes: every outline first, then every fill, so one glyph's outline never covers its neighbor.
+        if (_config.Outline)
+        {
+            for (var i = 0; i < slots.Length; i++)
+                if (_dirty[i]) DrawSlot(pixels, layout, slots[i], outline: true);
+        }
+        for (var i = 0; i < slots.Length; i++)
+        {
+            if (!_dirty[i]) continue;
+            DrawSlot(pixels, layout, slots[i], outline: false);
+            _items[slots[i].ItemIndex].MarkDrawn();
+        }
+        return union;
     }
 
-    private Span<uint> Pixels(PerfOverlayLayout layout) => new(_pixels, layout.Width * layout.Height);
+    private Span<uint> Pixels(PerfCompiledLayout layout) => new(_pixels, layout.Width * layout.Height);
 
-    // Two passes per row: every outline first, then every fill, so one glyph's outline never covers its neighbor.
-    private void DrawRow(Span<uint> px, PerfOverlayLayout layout, PerfRowView row, PerfRowPlace place, PerfRect clip,
-        PerfOverlayFrame frame, bool outline)
+    // Plate, group tags, separators and bar tracks: nothing that changes between ticks.
+    private void BuildBase(PerfCompiledLayout layout)
     {
         var w = layout.Width;
-        if (row.Label.Length > 0)
-            DrawText(px, w, clip, PerfFont.Label, row.Label, place.LabelLeft, place.LabelTop, PerfRaster.Label, outline);
-        for (var k = 0; k < row.Cells.Length && k < place.Cells.Length; k++)
+        var whole = new PerfRect(0, 0, w, layout.Height);
+        if (_config.Plate && _config.PlateOpacity > 0)
         {
-            var cell = row.Cells[k];
-            if (cell.Text.Length == 0) continue;
-            var at = place.Cells[k];
-            var color = PerfRaster.LevelColor(cell.Level);
-            DrawText(px, w, clip, PerfFont.Value, cell.Text, at.ValueRight - _atlas!.Measure(PerfFont.Value, cell.Text), at.ValueTop, color, outline);
-            if (cell.Unit.Length > 0)
-                DrawText(px, w, clip, PerfFont.Unit, cell.Unit, at.UnitLeft, at.UnitTop, color, outline);
+            var radius = (int)Math.Round(6 * _atlas!.Scale);
+            PerfRaster.FillRoundRect(_base, w, whole, radius, PerfRaster.WithOpacity(_config.PlateColor, _config.PlateOpacity));
         }
-        if (place.Graph.Width > 0) DrawGraph(px, w, clip, place.Graph, frame, layout, outline);
+        var r = layout.OutlineRadius;
+        var trackColor = PerfRaster.WithOpacity(_config.LabelColor, 30);
+        var separatorColor = PerfRaster.WithOpacity(_config.LabelColor, 45);
+        if (_config.Outline)
+        {
+            foreach (var s in layout.Statics)
+            {
+                if (s.Kind == PerfStaticKind.Text) DrawText(_base, w, whole, s.Font, s.Text, s.X, s.Y, 0, outline: true);
+                else if (s.Kind == PerfStaticKind.Track) PerfRaster.FillRect(_base, w, whole, new PerfRect(s.Rect.Left - r, s.Rect.Top - r, s.Rect.Right + r, s.Rect.Bottom + r), PerfRaster.Outline);
+            }
+        }
+        foreach (var s in layout.Statics)
+        {
+            switch (s.Kind)
+            {
+                case PerfStaticKind.Text: DrawText(_base, w, whole, s.Font, s.Text, s.X, s.Y, _config.LabelColor, outline: false); break;
+                case PerfStaticKind.Track: PerfRaster.FillRect(_base, w, whole, s.Rect, trackColor); break;
+                case PerfStaticKind.Separator: PerfRaster.FillRect(_base, w, whole, s.Rect, separatorColor); break;
+            }
+        }
     }
 
-    private void DrawText(Span<uint> px, int stride, PerfRect clip, PerfFont font, string text, int x, int top, uint color, bool outline)
+    private void DrawSlot(Span<uint> px, PerfCompiledLayout layout, PerfSlot slot, bool outline)
+    {
+        var rt = _items[slot.ItemIndex];
+        var w = layout.Width;
+        var clip = slot.Ink;
+        var baseColor = slot.Item.Color ?? _config.ValueColor;
+        var color = PerfRaster.LevelColor(rt.Level, baseColor, _config.ThresholdColors);
+        if (slot.HasText && rt.Text.Length > 0)
+        {
+            var text = rt.Text;
+            DrawText(px, w, clip, PerfFont.Value, text, slot.ValueRight - _atlas!.Measure(PerfFont.Value, text), slot.ValueTop, color, outline);
+            if (slot.Unit.Length > 0) DrawText(px, w, clip, PerfFont.Unit, slot.Unit, slot.UnitLeft, slot.UnitTop, color, outline);
+        }
+        switch (slot.Shape)
+        {
+            case PerfShape.Bar when !outline:
+                var fill = (int)Math.Round(rt.Fill * slot.ShapeRect.Width);
+                PerfRaster.FillRect(px, w, clip, new PerfRect(slot.ShapeRect.Left, slot.ShapeRect.Top, slot.ShapeRect.Left + fill, slot.ShapeRect.Bottom), color);
+                break;
+            case PerfShape.Cores when !outline:
+                DrawCores(px, w, clip, slot, rt, baseColor);
+                break;
+            case PerfShape.FrameGraph:
+                var median = rt.FrameMedian > 0 ? rt.FrameMedian : PerfGraph.Median(rt.Frames, _scratch);
+                DrawLineGraph(px, w, clip, slot.ShapeRect, layout, rt.Frames, PerfGraph.TopMs(median),
+                    PerfGraph.FramesFor(slot.ShapeRect.Width), median, baseColor, outline);
+                break;
+            case PerfShape.Sparkline:
+                DrawHistory(px, w, clip, slot, rt, layout, baseColor, outline);
+                break;
+        }
+    }
+
+    private void DrawCores(Span<uint> px, int stride, PerfRect clip, PerfSlot slot, PerfItemRuntime rt, uint color)
+    {
+        var rect = slot.ShapeRect;
+        var cw = Math.Max(2, (int)Math.Round(3 * _atlas!.Scale));
+        var gap = Math.Max(1, (int)Math.Round(_atlas.Scale));
+        var cores = rt.Cores;
+        var x = rect.Left;
+        for (var i = 0; i < cores.Length; i++)
+        {
+            var h = (int)Math.Round(cores[i] / 100f * rect.Height);
+            if (h > 0) PerfRaster.FillRect(px, stride, clip, new PerfRect(x, rect.Bottom - h, x + cw, rect.Bottom), color);
+            x += cw + gap;
+        }
+    }
+
+    private void DrawHistory(Span<uint> px, int stride, PerfRect clip, PerfSlot slot, PerfItemRuntime rt, PerfCompiledLayout layout, uint color, bool outline)
+    {
+        var count = rt.HistoryCount;
+        float peak = 0;
+        for (var i = 0; i < count; i++) peak = Math.Max(peak, rt.History(i));
+        var percent = slot.Item.Metric!.Unit == "%";
+        var top = PerfGraph.HistoryTop(percent, peak);
+        var graph = slot.ShapeRect;
+        var r = layout.OutlineRadius;
+        var t = layout.LineThickness;
+        var baseY = graph.Bottom - 1;
+        if (outline)
+        {
+            PerfRaster.FillRect(px, stride, clip, new PerfRect(graph.Left - r, baseY - r, graph.Right + r, baseY + 1 + r), PerfRaster.Outline);
+            for (var i = 1; i < count; i++) HistorySegment(px, stride, clip, graph, rt, i, count, top, t + 2 * r, PerfRaster.Outline);
+            return;
+        }
+        PerfRaster.FillRect(px, stride, clip, new PerfRect(graph.Left, baseY, graph.Right, baseY + 1), PerfRaster.Baseline);
+        for (var i = 1; i < count; i++) HistorySegment(px, stride, clip, graph, rt, i, count, top, t, color);
+    }
+
+    private static void HistorySegment(Span<uint> px, int stride, PerfRect clip, PerfRect graph, PerfItemRuntime rt, int i, int count, float top, int thickness, uint color)
+    {
+        const int capacity = PerfItemRuntime.HistorySize;
+        PerfRaster.Line(px, stride, clip, PerfGraph.X(i - 1, count, capacity, graph), PerfGraph.Y(rt.History(i - 1), top, graph),
+            PerfGraph.X(i, count, capacity, graph), PerfGraph.Y(rt.History(i), top, graph), thickness, color);
+    }
+
+    private void DrawText(Span<uint> px, int stride, PerfRect clip, PerfFont font, ReadOnlySpan<char> text, int x, int top, uint color, bool outline)
     {
         foreach (var c in text)
         {
@@ -412,42 +571,34 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         }
     }
 
-    private static void DrawGraph(Span<uint> px, int stride, PerfRect clip, PerfRect graph, PerfOverlayFrame frame,
-        PerfOverlayLayout layout, bool outline)
+    private void DrawLineGraph(Span<uint> px, int stride, PerfRect clip, PerfRect graph, PerfCompiledLayout layout, ReadOnlySpan<float> times,
+        float top, int capacity, double median, uint color, bool outline)
     {
         var r = layout.OutlineRadius;
         var t = layout.LineThickness;
         var baseY = graph.Bottom - 1;
-        var times = frame.FrameTimesMs;
-        var capacity = PerfGraph.FramesFor(graph.Width);
         var start = Math.Max(0, times.Length - capacity);
         var count = times.Length - start;
-        var median = frame.MedianMs > 0 ? frame.MedianMs : PerfGraph.Median(times);
-        var top = PerfGraph.TopMs(median);
         if (outline)
         {
             PerfRaster.FillRect(px, stride, clip, new PerfRect(graph.Left - r, baseY - r, graph.Right + r, baseY + 1 + r), PerfRaster.Outline);
-            for (var i = 1; i < count; i++)
-                Segment(px, stride, clip, graph, times, start, i, count, capacity, top, t + 2 * r, PerfRaster.Outline);
+            for (var i = 1; i < count; i++) FrameSegment(px, stride, clip, graph, times, start, i, count, capacity, top, t + 2 * r, PerfRaster.Outline);
             return;
         }
         PerfRaster.FillRect(px, stride, clip, new PerfRect(graph.Left, baseY, graph.Right, baseY + 1), PerfRaster.Baseline);
+        var spikes = _config.ThresholdColors;
         for (var i = 1; i < count; i++)
-            if (!PerfGraph.IsSpike(times[start + i], median))
-                Segment(px, stride, clip, graph, times, start, i, count, capacity, top, t, PerfRaster.GraphLine);
+            if (!spikes || !PerfGraph.IsSpike(times[start + i], median)) FrameSegment(px, stride, clip, graph, times, start, i, count, capacity, top, t, color);
+        if (!spikes) return;
         for (var i = 1; i < count; i++)
-            if (PerfGraph.IsSpike(times[start + i], median))
-                Segment(px, stride, clip, graph, times, start, i, count, capacity, top, t, PerfRaster.Spike);
+            if (PerfGraph.IsSpike(times[start + i], median)) FrameSegment(px, stride, clip, graph, times, start, i, count, capacity, top, t, PerfRaster.Spike);
     }
 
-    private static void Segment(Span<uint> px, int stride, PerfRect clip, PerfRect graph, float[] times, int start, int i,
+    private static void FrameSegment(Span<uint> px, int stride, PerfRect clip, PerfRect graph, ReadOnlySpan<float> times, int start, int i,
         int count, int capacity, float top, int thickness, uint color)
     {
-        var x0 = PerfGraph.X(i - 1, count, capacity, graph);
-        var x1 = PerfGraph.X(i, count, capacity, graph);
-        var y0 = PerfGraph.Y(times[start + i - 1], top, graph);
-        var y1 = PerfGraph.Y(times[start + i], top, graph);
-        PerfRaster.Line(px, stride, clip, x0, y0, x1, y1, thickness, color);
+        PerfRaster.Line(px, stride, clip, PerfGraph.X(i - 1, count, capacity, graph), PerfGraph.Y(times[start + i - 1], top, graph),
+            PerfGraph.X(i, count, capacity, graph), PerfGraph.Y(times[start + i], top, graph), thickness, color);
     }
 
     private void EnsureSurface(int width, int height)
