@@ -6,8 +6,8 @@ namespace Nexus.Overlay.PerfOverlay;
 
 /// <summary>
 /// Main-thread side of the performance overlay: starts its thread while the
-/// feature is on or previewing, hands it each new config, and stops it when
-/// both are off, which leaves the host exactly as it is without the feature.
+/// feature is on, hands it each new config, and stops it when off, which
+/// leaves the host exactly as it is without the feature.
 /// </summary>
 internal sealed class PerfOverlayController
 {
@@ -23,10 +23,10 @@ internal sealed class PerfOverlayController
         get { lock (_gate) return _thread is not null; }
     }
 
-    public void Apply(PerfFeedSource source, PerfOverlayState? state)
+    public void Apply(Func<int, PerfFeed?> fetch, PerfOverlayState? state)
     {
         var config = PerfOverlayConfig.From(state);
-        if (!config.Active)
+        if (!config.Enabled)
         {
             Stop();
             return;
@@ -39,14 +39,14 @@ internal sealed class PerfOverlayController
             if (_thread is null)
             {
                 _hwnd = IntPtr.Zero;
-                _thread = new Thread(() => PerfOverlayWindow.Run(this, source))
+                _thread = new Thread(() => PerfOverlayWindow.Run(this, fetch))
                 {
                     IsBackground = true,
                     Name = "perf-overlay",
                     Priority = ThreadPriority.BelowNormal,
                 };
                 _thread.Start();
-                Log.Info($"perf-overlay: started enabled={config.Enabled} preview={config.Preview}");
+                Log.Info("perf-overlay: started");
                 return;
             }
             hwnd = _hwnd;
@@ -69,7 +69,7 @@ internal sealed class PerfOverlayController
         }
         if (thread is null) return;
         if (hwnd != IntPtr.Zero) Native.PostMessageW(hwnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
-        // A restart right after must not race the old window for the shortcut registration.
+        // A restart right after must not overlap the old window.
         if (!thread.Join(StopJoinMs)) Log.Warn("perf-overlay: thread did not stop in time");
         Log.Info("perf-overlay: stopped");
     }

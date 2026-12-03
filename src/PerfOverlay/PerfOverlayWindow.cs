@@ -9,8 +9,8 @@ namespace Nexus.Overlay.PerfOverlay;
 /// <summary>
 /// The performance overlay: a layered, click-through, non-activating topmost
 /// window owned by its own below-normal, EcoQoS thread. It wakes only on its
-/// update timer, the show/hide shortcut, a foreground change or a config
-/// message; each wake is one small feed request and, only when pixels
+/// once-a-second timer, a foreground change or a config message; each wake
+/// is one small feed request and, only when pixels
 /// changed, a CPU redraw of the changed rows and one UpdateLayeredWindow.
 /// Nothing is injected into or hooked inside any other process.
 /// </summary>
@@ -18,9 +18,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
 {
     public const uint WmApplyConfig = 0x8000 + 0x51; // WM_APP range
     private const string ClassName = "Nexus.Overlay.Performance";
-    private const uint WmHotkey = 0x0312;
     private const uint WmDpiChanged = 0x02E0;
-    private const int HotkeyId = 0x5046;
     private const uint MaMoNoActivate = 3;
     private const int WsExLayered = 0x00080000;
     private const int WsExTransparent = 0x00000020;
@@ -29,25 +27,19 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private const uint SwpNoOwnerZOrder = 0x0200;
     private const uint UlwAlpha = 2;
     private const uint ForegroundSettleMs = 60;
-    private const uint IdleCadenceMs = 1000;
-    private const int MaxFeedMisses = 10;
-    private const long HotkeyRetryMs = 30_000;
+    private const uint CadenceMs = 1000;
     private const int ScreenMarginPx = 10;
     private static readonly UIntPtr TickTimer = new(1);
 
     [ThreadStatic] private static PerfOverlayWindow? _current;
 
     private readonly PerfOverlayController _controller;
-    private readonly PerfFeedSource _source;
-    private readonly PerfHiddenLatch _latch = new();
+    private readonly Func<int, PerfFeed?> _fetch;
     private IntPtr _hwnd;
     private IntPtr _hook;
     private PerfOverlayConfig _config = new();
     private bool _configApplied;
-    private string _hotkeyStatus = "";
-    private bool _hotkeyRegistered;
-    private long _hotkeyAttemptMs = long.MinValue;
-    private uint _cadenceMs;
+    private bool _cadenceArmed;
 
     private PerfGlyphAtlas? _atlas;
     private PerfOverlayLayout? _layout;
@@ -65,17 +57,17 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private int _y = int.MinValue;
     private List<(string Id, Native.RECT Bounds)>? _displays;
 
-    private PerfOverlayWindow(PerfOverlayController controller, PerfFeedSource source)
+    private PerfOverlayWindow(PerfOverlayController controller, Func<int, PerfFeed?> fetch)
     {
         _controller = controller;
-        _source = source;
+        _fetch = fetch;
     }
 
     /// <summary>Thread body: create the window, pump its messages until WM_QUIT, tear down.</summary>
-    public static void Run(PerfOverlayController controller, PerfFeedSource source)
+    public static void Run(PerfOverlayController controller, Func<int, PerfFeed?> fetch)
     {
         PerfThreadQos.Apply();
-        var window = new PerfOverlayWindow(controller, source);
+        var window = new PerfOverlayWindow(controller, fetch);
         try
         {
             if (window.Create())
@@ -118,7 +110,6 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         _current = null;
         if (_hook != IntPtr.Zero) Native.UnhookWinEvent(_hook);
         _hook = IntPtr.Zero;
-        UnregisterShortcut();
         if (_hwnd != IntPtr.Zero)
         {
             Native.KillTimer(_hwnd, TickTimer);
@@ -140,9 +131,6 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
                 return IntPtr.Zero;
             case WmApplyConfig:
                 if (_controller.Current() is { } config) Guard(() => ApplyConfig(config));
-                return IntPtr.Zero;
-            case WmHotkey when (int)wParam == HotkeyId:
-                Guard(ToggleHidden);
                 return IntPtr.Zero;
             case Native.WM_DISPLAYCHANGE:
                 _displays = null;
@@ -180,11 +168,11 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         catch (Exception ex) { Log.Error($"perf-overlay: foreground: {ex.Message}"); }
     }
 
-    // A game that takes the foreground may also have raised itself above us: re-assert, then re-evaluate shortly.
+    // A game that takes the foreground may also have raised itself above us: re-assert, then re-pick the display shortly.
     private void OnForeground()
     {
         if (_shown) Raise();
-        if (_cadenceMs != 0 || _config.Preview) Schedule(ForegroundSettleMs);
+        Schedule(ForegroundSettleMs);
     }
 
     private void ApplyConfig(PerfOverlayConfig config)
@@ -195,93 +183,46 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         _configApplied = true;
         if (first || old.HideFromCapture != config.HideFromCapture)
             SetWindowDisplayAffinity(_hwnd, config.HideFromCapture ? WdaExcludeFromCapture : WdaNone);
-        if (config.Enabled && !_hotkeyRegistered) RegisterShortcut();
-        else if (!config.Enabled) UnregisterShortcut();
         if (!first && old.DisplayId != config.DisplayId) _displays = null;
         _layout = null;
         Schedule(0);
     }
 
-    private void RegisterShortcut()
-    {
-        _hotkeyAttemptMs = Environment.TickCount64;
-        var ok = RegisterHotKey(_hwnd, HotkeyId, PerfHotkey.Modifiers, PerfHotkey.VirtualKey);
-        var status = PerfHotkey.Status(ok, ok ? 0 : Marshal.GetLastWin32Error());
-        _hotkeyRegistered = ok;
-        if (status != _hotkeyStatus) Log.Info($"perf-overlay: shortcut {status}");
-        _hotkeyStatus = status;
-    }
-
-    private void UnregisterShortcut()
-    {
-        if (_hotkeyRegistered && _hwnd != IntPtr.Zero) UnregisterHotKey(_hwnd, HotkeyId);
-        _hotkeyRegistered = false;
-        _hotkeyStatus = "";
-    }
-
-    private void ToggleHidden()
-    {
-        if (!_config.Enabled) return;
-        var hidden = _latch.Toggle(_config.Hidden, Environment.TickCount64);
-        _source.PostHidden(hidden);
-        Log.Info($"perf-overlay: shortcut -> {(hidden ? "hidden" : "shown")}");
-        if (hidden && !_config.Preview) Hide();
-        Schedule(0);
-    }
-
-    /// <summary>Fires the tick timer after <paramref name="delayMs"/>; the tick re-arms its own cadence.</summary>
+    /// <summary>Fires the tick timer after <paramref name="delayMs"/>; the tick re-arms the cadence.</summary>
     private void Schedule(uint delayMs)
     {
         if (_hwnd == IntPtr.Zero) return;
         Native.SetTimer(_hwnd, TickTimer, Math.Max(10u, delayMs), IntPtr.Zero);
-        _cadenceMs = uint.MaxValue;
+        _cadenceArmed = false;
     }
 
-    private void SetCadence(uint ms)
+    private void ArmCadence()
     {
-        if (ms == _cadenceMs) return;
-        _cadenceMs = ms;
-        if (ms == 0) Native.KillTimer(_hwnd, TickTimer);
-        else Native.SetTimer(_hwnd, TickTimer, ms, IntPtr.Zero);
+        if (_cadenceArmed) return;
+        _cadenceArmed = true;
+        Native.SetTimer(_hwnd, TickTimer, CadenceMs, IntPtr.Zero);
     }
 
     private void Tick()
     {
-        var now = Environment.TickCount64;
-        var hidden = _latch.Hidden(_config.Hidden, now);
-        if (hidden && !_config.Preview)
-        {
-            // Nothing to show until the shortcut or Settings changes it: no polling at all.
-            Hide();
-            SetCadence(0);
-            return;
-        }
-        if (_config.Enabled && !_hotkeyRegistered && now - _hotkeyAttemptMs > HotkeyRetryMs) RegisterShortcut();
-
+        ArmCadence();
         var frames = PerfGraph.FramesFor(_layout?.GraphWidth is > 0 and var g ? g : 200);
-        var feed = _source.Fetch(_config.ShowFrametime ? frames : 0, _hotkeyStatus);
-        if (feed is null && _shown && ++_feedMisses < MaxFeedMisses)
+        var feed = _fetch(_config.ShowFrametime ? frames : 0);
+        _feedMisses = feed is null ? _feedMisses + 1 : 0;
+        if (!PerfVisibility.Visible(_config, feed is not null, _shown, _feedMisses))
         {
-            // A slow or missed request keeps the last frame on screen; only a service that stays gone hides it.
-            SetCadence((uint)_config.IntervalMs);
+            Hide();
             return;
         }
-        if (feed is not null) _feedMisses = 0;
+        if (feed is null) return;
         var foreground = Native.GetForegroundWindow();
         var fullscreen = IsFullscreen(foreground, out var foregroundMonitor);
-        if (feed is null || !PerfVisibility.Visible(_config, hidden, feed, fullscreen))
-        {
-            Hide();
-            SetCadence(_config.Preview ? (uint)_config.IntervalMs : Math.Max(IdleCadenceMs, (uint)_config.IntervalMs));
-            return;
-        }
 
         var monitor = PickMonitor(foreground, foregroundMonitor, feed.Fps is not null && (feed.Game || fullscreen));
         var info = new Native.MonitorInfoNative { cbSize = Marshal.SizeOf<Native.MonitorInfoNative>() };
         if (monitor == IntPtr.Zero || !Native.GetMonitorInfoW(monitor, ref info))
         {
             Hide();
-            SetCadence((uint)_config.IntervalMs);
             return;
         }
         var dpi = Native.GetDpiForMonitor(monitor, Native.MDT_EFFECTIVE_DPI, out var dpiX, out _) == 0 && dpiX > 0 ? dpiX : 96u;
@@ -319,7 +260,6 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         {
             Raise();
         }
-        SetCadence((uint)_config.IntervalMs);
     }
 
     private void Raise() => Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0,
@@ -597,13 +537,8 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     }
 
     [DllImport("user32.dll", SetLastError = true)] private static extern bool UpdateLayeredWindowIndirect(IntPtr hwnd, UPDATELAYEREDWINDOWINFO* info);
-    [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
-    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
 }
-
-/// <summary>Where the overlay's data comes from: the service feed (graph frames, shortcut status) and where the shortcut's hide state goes.</summary>
-internal sealed record PerfFeedSource(Func<int, string, PerfFeed?> Fetch, Action<bool> PostHidden);
 
 /// <summary>Keeps the overlay thread out of a game's way: below-normal priority (set by the controller) plus EcoQoS on Windows 11, which steers it to efficiency cores on hybrid CPUs.</summary>
 internal static unsafe class PerfThreadQos

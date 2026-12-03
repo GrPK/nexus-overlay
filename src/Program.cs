@@ -623,7 +623,7 @@ internal static class Program
         catch (Exception ex) { Log.Error($"identify: {ex.Message}"); }
         try { _streamHosts?.Reconcile(state.Streams, _pairedToken); }
         catch (Exception ex) { Log.Error($"stream-host reconcile: {ex.Message}"); }
-        try { if (_api is { } api) PerfOverlayHost.Apply(new PerfFeedSource(api.GetPerfFeed, api.PostPerfHidden), state.PerfOverlay); }
+        try { if (_api is { } api) PerfOverlayHost.Apply(api.GetPerfFeed, state.PerfOverlay); }
         catch (Exception ex) { Log.Error($"perf-overlay: {ex.Message}"); }
         if (IsIdle()) MaybeArmIdleExitTimer();
         else DisarmIdleExitTimer();

@@ -18,12 +18,11 @@ All surfaces load the same React app from [`nexus-web`](https://github.com/hello
 
 `PerfOverlayWindow` is the one native surface: an in-game stats overlay (GPU and CPU temperature, load, clock and power, RAM in use, FPS with 1% low and average, and a frame-time graph with stutters in red), off by default and turned on in Settings > Monitoring. It uses no WebView2.
 
-- **Zero setup.** It works for any game the service's FPS capture sees, with no per-game profiles. "In games" shows it while the focused app presents frames and is a known game or fills its display; "Always" keeps it up.
+- **Zero setup.** It works for any game the service's FPS capture sees, with no per-game profiles. While the feature is on it is always up, topmost, on the chosen display or, when that is automatic, the display of the last game in front.
 - **No injection.** Nothing is loaded into, hooked inside or read from a game process. The overlay is a layered, click-through, non-activating topmost window drawn from a premultiplied DIB with `UpdateLayeredWindow`, so it is safe with anti-cheat. The cost of that design: a game in true exclusive fullscreen (fullscreen optimizations disabled) can cover it; borderless and the default flip-model fullscreen show it.
-- **Out of the game's way.** It runs on its own below-normal thread with EcoQoS (efficiency cores on hybrid CPUs, Windows 11). It wakes only on its update interval (250, 500 or 1000 ms), a foreground change, the shortcut or a config change; each wake is one small `GET /overlay/perf`, and pixels are recomposed, changed rows only, when a value moved. Glyphs are rasterized once per size with GDI and blended from cached masks after that. The window hugs the drawn content, never a full-screen layer, and does no GPU work.
-- **Shortcut.** Ctrl+Alt+F10 shows or hides it while the feature is on, through `RegisterHotKey` only (no keyboard hook, raw input or key polling). The hide state persists in the service; a registration failure (another app owns the combination) shows in Settings.
+- **Out of the game's way.** It runs on its own below-normal thread with EcoQoS (efficiency cores on hybrid CPUs, Windows 11). It wakes only once a second, on a foreground change or on a config change; each wake is one small `GET /overlay/perf`, and pixels are recomposed, changed rows only, when a value moved. Glyphs are rasterized once per size with GDI and blended from cached masks after that. The window hugs the drawn content, never a full-screen layer, and does no GPU work.
+- **Shortcut.** Ctrl+Alt+F10 is a built-in global hotkey of the service (Settings > Hotkeys) that turns the feature on and off; this process registers no key itself.
 - **Hide from screen recordings** sets `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004 and later).
-- The Settings section previews it live while open (a short service-side lease, so a closed tab cannot leave it up).
 
 ## How it's driven
 

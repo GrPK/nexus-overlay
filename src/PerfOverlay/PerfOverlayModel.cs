@@ -18,12 +18,8 @@ internal sealed record PerfOverlayConfig
 {
     public const int MinScalePercent = 50;
     public const int MaxScalePercent = 200;
-    public const int DefaultIntervalMs = 500;
 
     public bool Enabled { get; init; }
-    public bool Preview { get; init; }
-    public bool Hidden { get; init; }
-    public bool ShowAlways { get; init; }
     public PerfCorner Corner { get; init; }
     public string DisplayId { get; init; } = "";
     public int ScalePercent { get; init; } = 100;
@@ -36,10 +32,6 @@ internal sealed record PerfOverlayConfig
     public bool ShowPower { get; init; } = true;
     public bool Plate { get; init; }
     public bool HideFromCapture { get; init; }
-    public int IntervalMs { get; init; } = DefaultIntervalMs;
-
-    /// <summary>The overlay thread runs: the feature is on, or Settings is previewing it.</summary>
-    public bool Active => Enabled || Preview;
 
     public static PerfOverlayConfig From(PerfOverlayState? s)
     {
@@ -47,9 +39,6 @@ internal sealed record PerfOverlayConfig
         return new PerfOverlayConfig
         {
             Enabled = s.Enabled,
-            Preview = s.Preview,
-            Hidden = s.Hidden,
-            ShowAlways = string.Equals(s.Show, "always", StringComparison.Ordinal),
             Corner = s.Corner switch
             {
                 "top-right" => PerfCorner.TopRight,
@@ -68,7 +57,6 @@ internal sealed record PerfOverlayConfig
             ShowPower = s.ShowPower,
             Plate = s.Plate,
             HideFromCapture = s.HideFromCapture,
-            IntervalMs = s.IntervalMs is 250 or 500 or 1000 ? s.IntervalMs : DefaultIntervalMs,
         };
     }
 }
@@ -223,61 +211,10 @@ internal static class PerfFormat
 
 internal static class PerfVisibility
 {
-    /// <summary>On screen now. The shortcut's hide beats the Settings preview. "In games" needs a presenting focused app that is a known game or fills its display.</summary>
-    public static bool Visible(PerfOverlayConfig c, bool hidden, PerfFeed? feed, bool foregroundFullscreen)
-    {
-        if (c.Enabled && hidden) return false;
-        if (feed?.Preview ?? c.Preview) return true;
-        if (!c.Enabled) return false;
-        if (c.ShowAlways) return true;
-        return feed?.Fps is not null && (feed.Game || foregroundFullscreen);
-    }
-}
+    /// <summary>Polls in a row that may fail before a shown overlay hides.</summary>
+    public const int MaxFeedMisses = 10;
 
-/// <summary>
-/// The shortcut's hide state: the host flips it at once and posts it; until
-/// the service's copy agrees (or a short grace passes) the local value wins,
-/// so a state poll in flight cannot flash the old value back.
-/// </summary>
-internal sealed class PerfHiddenLatch
-{
-    public const long GraceMs = 10_000;
-    private bool? _local;
-    private long _setAtMs;
-
-    public bool Hidden(bool serviceHidden, long nowMs)
-    {
-        if (_local is { } local)
-        {
-            if (local != serviceHidden && nowMs - _setAtMs < GraceMs) return local;
-            _local = null;
-        }
-        return serviceHidden;
-    }
-
-    public bool Toggle(bool serviceHidden, long nowMs)
-    {
-        var next = !Hidden(serviceHidden, nowMs);
-        _local = next;
-        _setAtMs = nowMs;
-        return next;
-    }
-}
-
-internal static class PerfHotkey
-{
-    /// <summary>Ctrl+Alt+F10: Ctrl+Alt+letter is AltGr on many layouts, and graphics drivers claim Ctrl+Alt+F11/F12 and the arrows.</summary>
-    public const uint Modifiers = ModControl | ModAlt | ModNoRepeat;
-    public const uint VirtualKey = 0x79; // VK_F10
-    public const string StatusOk = "ok";
-    public const string StatusInUse = "in-use";
-    public const string StatusFailed = "failed";
-
-    private const uint ModAlt = 0x0001;
-    private const uint ModControl = 0x0002;
-    private const uint ModNoRepeat = 0x4000;
-    private const int ErrorHotkeyAlreadyRegistered = 1409;
-
-    public static string Status(bool registered, int lastError) =>
-        registered ? StatusOk : lastError == ErrorHotkeyAlreadyRegistered ? StatusInUse : StatusFailed;
+    /// <summary>On screen while on with a fresh feed; a slow or missed poll keeps the last frame up until the service stays gone.</summary>
+    public static bool Visible(PerfOverlayConfig c, bool hasFeed, bool shown, int feedMisses) =>
+        c.Enabled && (hasFeed || (shown && feedMisses < MaxFeedMisses));
 }
