@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Offline render harness for the performance overlay: draws every preset through the real atlas, layout and
+       painter into PNGs. Not referenced by the app; Windows only because the atlas rasterizes with GDI. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Nexus.Overlay.PerfRender</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\NexusApi.cs" Link="src\NexusApi.cs" />
+    <Compile Include="..\..\src\PerfOverlay\PerfGlyphAtlas.cs" Link="src\PerfGlyphAtlas.cs" />
+    <Compile Include="..\..\src\PerfOverlay\PerfOverlayLayout.cs" Link="src\PerfOverlayLayout.cs" />
+    <Compile Include="..\..\src\PerfOverlay\PerfOverlayModel.cs" Link="src\PerfOverlayModel.cs" />
+    <Compile Include="..\..\src\PerfOverlay\PerfPainter.cs" Link="src\PerfPainter.cs" />
+    <Compile Include="..\..\src\PerfOverlay\PerfRaster.cs" Link="src\PerfRaster.cs" />
+  </ItemGroup>
+
+</Project>

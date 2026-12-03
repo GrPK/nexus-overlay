@@ -19,7 +19,7 @@ internal enum PerfLevel { Ok, Warn, Critical }
 internal enum PerfValueFormat { Whole, Percent, Tenths, Time }
 
 /// <summary>What the overlay knows about one catalog metric: where it groups, its unit, and the widest text its column reserves.</summary>
-internal sealed record PerfMetricInfo(string Id, PerfGroup Group, string ColumnKey, string Unit, string Template, PerfValueFormat Format)
+internal sealed record PerfMetricInfo(string Id, PerfGroup Group, string ColumnKey, string Unit, string Template, PerfValueFormat Format, string SubLabel = "")
 {
     public bool IsFrametime => Id == PerfMetrics.FrametimeId;
     public bool IsCores => Id == PerfMetrics.CoresId;
@@ -38,21 +38,21 @@ internal static class PerfMetrics
         new("fps", PerfGroup.Fps, "fps", "", "999", PerfValueFormat.Whole),
         new("fps.low1", PerfGroup.Fps, "low1", "1%", "999", PerfValueFormat.Whole),
         new("fps.avg", PerfGroup.Fps, "avg", "AVG", "999", PerfValueFormat.Whole),
-        new(FrametimeId, PerfGroup.Fps, "frametime", "ms", "99.9", PerfValueFormat.Tenths),
-        new("gpu.load", PerfGroup.Gpu, "load", "%", "100", PerfValueFormat.Percent),
-        new("gpu.temp", PerfGroup.Gpu, "temp", "°C", "100", PerfValueFormat.Whole),
+        new(FrametimeId, PerfGroup.Fps, "frametime", "ms", "99.9", PerfValueFormat.Tenths, "FRAME"),
+        new("gpu.load", PerfGroup.Gpu, "load", "%", "100", PerfValueFormat.Percent, "LOAD"),
+        new("gpu.temp", PerfGroup.Gpu, "temp", "°C", "100", PerfValueFormat.Whole, "TEMP"),
         new("gpu.hotspot", PerfGroup.Gpu, "hotspot", "°C HOT", "100", PerfValueFormat.Whole),
         new("gpu.memtemp", PerfGroup.Gpu, "memtemp", "°C MEM", "100", PerfValueFormat.Whole),
         new("gpu.clock", PerfGroup.Gpu, "clock", "MHz", "9999", PerfValueFormat.Whole),
-        new("gpu.power", PerfGroup.Gpu, "power", "W", "99.9", PerfValueFormat.Tenths),
-        new("gpu.vram", PerfGroup.Gpu, "vram", "MB", "99999", PerfValueFormat.Whole),
+        new("gpu.power", PerfGroup.Gpu, "power", "W", "99.9", PerfValueFormat.Tenths, "PWR"),
+        new("gpu.vram", PerfGroup.Gpu, "vram", "MB", "99999", PerfValueFormat.Whole, "VRAM"),
         new("gpu.fan", PerfGroup.Gpu, "fan", "RPM", "9999", PerfValueFormat.Whole),
-        new("cpu.load", PerfGroup.Cpu, "load", "%", "100", PerfValueFormat.Percent),
-        new("cpu.temp", PerfGroup.Cpu, "temp", "°C", "100", PerfValueFormat.Whole),
+        new("cpu.load", PerfGroup.Cpu, "load", "%", "100", PerfValueFormat.Percent, "LOAD"),
+        new("cpu.temp", PerfGroup.Cpu, "temp", "°C", "100", PerfValueFormat.Whole, "TEMP"),
         new("cpu.clock", PerfGroup.Cpu, "clock", "MHz", "9999", PerfValueFormat.Whole),
-        new("cpu.power", PerfGroup.Cpu, "power", "W", "99.9", PerfValueFormat.Tenths),
-        new(CoresId, PerfGroup.Cpu, "cores", "", "", PerfValueFormat.Percent),
-        new("ram.used", PerfGroup.Memory, "used", "MB", "99999", PerfValueFormat.Whole),
+        new("cpu.power", PerfGroup.Cpu, "power", "W", "99.9", PerfValueFormat.Tenths, "PWR"),
+        new(CoresId, PerfGroup.Cpu, "cores", "", "", PerfValueFormat.Percent, "CORES"),
+        new("ram.used", PerfGroup.Memory, "used", "MB", "99999", PerfValueFormat.Whole, "USED"),
         new(TimeId, PerfGroup.System, "time", "", "00:00", PerfValueFormat.Time),
     };
 

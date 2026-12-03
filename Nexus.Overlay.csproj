@@ -41,6 +41,7 @@
          otherwise be pulled into the SDK's default Compile glob and try
          to link xunit packages into the AOT exe. -->
     <Compile Remove="tests/**/*.cs" />
+    <Compile Remove="tools/**/*.cs" />
     <None Remove="tests/**/*" />
   </ItemGroup>
 

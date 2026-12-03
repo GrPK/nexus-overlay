@@ -61,11 +61,43 @@ public class PerfOverlayLayoutTests
     }
 
     [Fact]
-    public void A_cpu_line_missing_a_gpu_column_leaves_a_gap_and_keeps_alignment()
+    public void Number_items_wrap_after_four_cells_and_every_line_starts_at_the_cells_column()
     {
-        var layout = Compile(Config("stacked", "gpu.temp", "gpu.hotspot", "gpu.clock", "cpu.temp", "cpu.clock"));
-        Assert.Equal(Slot(layout, 0).ValueRight, Slot(layout, 3).ValueRight);
-        Assert.Equal(Slot(layout, 2).ValueRight, Slot(layout, 4).ValueRight);
+        var layout = Compile(Config("stacked", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock", "gpu.power", "gpu.fan", "cpu.temp", "cpu.clock"));
+        Assert.Equal(Slot(layout, 0).ValueTop, Slot(layout, 3).ValueTop);
+        Assert.True(Slot(layout, 4).ValueTop > Slot(layout, 3).ValueTop);
+        Assert.Equal(Slot(layout, 4).ValueTop, Slot(layout, 5).ValueTop);
+        Assert.Equal(Slot(layout, 0).ValueRight, Slot(layout, 4).ValueRight);
+        Assert.Equal(Slot(layout, 1).ValueRight, Slot(layout, 5).ValueRight);
+        Assert.Equal(Slot(layout, 0).ValueRight, Slot(layout, 6).ValueRight);
+        Assert.Equal(Slot(layout, 1).ValueRight, Slot(layout, 7).ValueRight);
+        Assert.Single(layout.Statics.Where(s => s.Text == "GPU"));
+    }
+
+    [Fact]
+    public void Bar_and_graph_lines_use_sub_labels_and_one_track_column_and_do_not_move_number_columns()
+    {
+        var numbersOnly = Compile(Config("stacked", "gpu.temp", "gpu.clock"));
+        var withBars = Compile(Config("stacked", "gpu.load:bar", "gpu.temp", "gpu.clock", "gpu.vram:bar", "cpu.temp:graph"));
+        var subs = withBars.Statics.Where(s => s.Font == PerfFont.Unit).Select(s => s.Text).ToArray();
+        Assert.Equal(new[] { "LOAD", "VRAM", "TEMP" }, subs);
+        Assert.Equal(Slot(withBars, 0).ShapeRect.Left, Slot(withBars, 3).ShapeRect.Left);
+        Assert.Equal(Slot(withBars, 0).ShapeRect.Left, Slot(withBars, 4).ShapeRect.Left);
+        Assert.Equal(Slot(withBars, 0).ShapeRect.Width, Slot(withBars, 3).ShapeRect.Width);
+        Assert.Equal(Slot(withBars, 0).ValueRight, Slot(withBars, 3).ValueRight);
+        Assert.Equal(Slot(numbersOnly, 0).ValueRight - Slot(numbersOnly, 1).ValueRight, Slot(withBars, 1).ValueRight - Slot(withBars, 2).ValueRight);
+        Assert.Empty(numbersOnly.Statics.Where(s => s.Font == PerfFont.Unit));
+    }
+
+    [Fact]
+    public void The_clock_sits_on_its_own_unlabeled_line_at_the_cells_column()
+    {
+        var layout = Compile(Config("stacked", "gpu.temp", "cpu.cores:bar", "system.time"));
+        var time = Slot(layout, 2);
+        Assert.Equal(["GPU", "CPU"], layout.Statics.Where(s => s.Kind == PerfStaticKind.Text && s.Font == PerfFont.Label).Select(s => s.Text));
+        Assert.True(time.Ink.Top >= Slot(layout, 1).Ink.Bottom);
+        // Template widths: three glyphs for the temperature, five for the clock, ten px each.
+        Assert.Equal(Slot(layout, 0).ValueRight - 30, time.ValueRight - 50);
     }
 
     [Fact]
@@ -298,6 +330,14 @@ public class PerfOverlayLayoutTests
         Assert.Equal(PerfShape.FrameGraph, Slot(layout, 2).Shape);
         Assert.True(Slot(layout, 2).ShapeRect.Width < 140);
         Assert.Equal(56, layout.FrameGraphWidth);
+    }
+
+    [Fact]
+    public void The_strip_tags_vram_as_its_own_block()
+    {
+        var layout = Compile(Config("strip", "gpu.load", "gpu.vram", "cpu.load"));
+        var tags = layout.Statics.Where(s => s.Kind == PerfStaticKind.Text).Select(s => s.Text).ToArray();
+        Assert.Equal(new[] { "GPU", "VRAM", "CPU" }, tags);
     }
 
     [Fact]

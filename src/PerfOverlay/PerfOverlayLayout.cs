@@ -64,7 +64,7 @@ internal static class PerfOverlayLayout
     public const int ValueEmPx = 18;
     public const int LabelEmPx = 17;
     public const int UnitEmPx = 10;
-    private const double PlatePad = 6, LabelGap = 10, CellGap = 9, UnitGap = 1, RowGap = 2, ShapeGap = 5, SeparatorGap = 8, TagGap = 6;
+    private const double PlatePad = 6, LabelGap = 10, CellGap = 9, UnitGap = 1, RowGap = 2, BlockGap = 4, ShapeGap = 5, SeparatorGap = 8, TagGap = 6;
 
     public static int Outline(double scale) => Math.Max(1, (int)Math.Round(scale));
 
@@ -99,9 +99,8 @@ internal static class PerfOverlayLayout
 
     private sealed class ColumnSet
     {
-        public List<string> Keys = new();
-        public int[] ValueW = Array.Empty<int>();
-        public int[] UnitW = Array.Empty<int>();
+        public readonly List<int> ValueW = new();
+        public readonly List<int> UnitW = new();
         public int[] ValueRight = Array.Empty<int>();
         public int[] UnitLeft = Array.Empty<int>();
     }
@@ -177,6 +176,11 @@ internal static class PerfOverlayLayout
 
     // ------------------------------------------------------------ stacked
 
+    /// <summary>Where shape lines start: shared track column and the widths bar readouts share.</summary>
+    private readonly record struct ShapeCtx(bool UseSub, int SubWidth, int TrackLeft, int BarValueWidth, int BarUnitWidth);
+
+    private const int MaxCellsPerLine = 4;
+
     private static PerfCompiledLayout Stacked(Ctx x, List<Entry> entries)
     {
         var lines = BuildLines(entries);
@@ -189,84 +193,110 @@ internal static class PerfOverlayLayout
         var left = x.Pad + x.Ink;
         var cellsLeft = left + (labelWidth > 0 ? labelWidth + x.LabelGap : 0);
         AssignColumns(x, lines, cellsLeft);
+        var sc = ShapeContext(x, lines, cellsLeft);
 
         var right = left;
         var y = x.Pad;
         Line? frameLine = null;
+        PerfGroup? previous = null;
         foreach (var line in lines)
         {
+            // Dense configs (sub-labeled lines) get air between group blocks.
+            if (sc.UseSub && previous is not null && previous != line.Group) y += x.Px(BlockGap);
+            previous = line.Group;
             line.Top = y;
             var entry = line.Entries[0];
-            var isFrame = !line.Numbers && entry.Metric.IsFrametime;
-            line.Height = !line.Numbers && entry.Metric.IsCores ? Math.Max(x.TextHeight, x.D.SparkH + 2 * x.Ink)
-                : line.Numbers ? x.TextHeight
+            line.Height = line.Numbers ? x.TextHeight
+                : entry.Metric.IsCores ? Math.Max(x.TextHeight, x.D.SparkH + 2 * x.Ink)
                 : entry.Show == PerfShow.Bar ? Math.Max(x.TextHeight, x.D.BarH + 2 * x.Ink)
                 : x.D.GraphH + 2 * x.Ink;
-            if (isFrame)
-            {
-                frameLine = line;
-            }
-            else
-            {
-                right = Math.Max(right, PlaceLine(x, line, cellsLeft, left, 0));
-            }
+            if (!line.Numbers && entry.Metric.IsFrametime) frameLine = line;
+            else right = Math.Max(right, PlaceLine(x, line, sc, cellsLeft, left, 0));
             y += line.Height + x.RowGap;
         }
         if (frameLine is not null)
         {
-            var textW = x.Measure(PerfFont.Value, frameLine.Entries[0].Template);
-            var unitW = x.Measure(PerfFont.Unit, frameLine.Entries[0].Metric.Unit);
-            var span = right - (frameLine.Labeled ? cellsLeft : left) - x.CellGap - textW - x.UnitGap - unitW;
-            right = Math.Max(right, PlaceLine(x, frameLine, cellsLeft, left, Math.Max(x.D.GraphW, span)));
+            var entry = frameLine.Entries[0];
+            var textW = x.Measure(PerfFont.Value, entry.Template);
+            var unitW = x.Measure(PerfFont.Unit, entry.Metric.Unit);
+            var span = right - ShapeStart(entry, frameLine, sc, cellsLeft, left) - x.CellGap - textW - x.UnitGap - unitW;
+            right = Math.Max(right, PlaceLine(x, frameLine, sc, cellsLeft, left, Math.Max(x.D.GraphW, span)));
         }
 
-        // Labels sit on the baseline of the line's text.
         foreach (var line in lines)
         {
             if (!line.Labeled) continue;
-            var text = PerfMetrics.GroupLabel(line.Group);
-            var baseline = BaselineOf(x, line);
-            x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Label, text, left, baseline - x.Label.Ascent, default));
+            x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Label, PerfMetrics.GroupLabel(line.Group), left, BaselineOf(x, line) - x.Label.Ascent, default));
         }
 
         if (lines.Count > 0) y -= x.RowGap;
         return Finish(x, right + x.Ink + x.Pad, y + x.Pad);
     }
 
+    // Sub-labels exist only when a bar or a non-frame graph does; a lone frame-time graph keeps its sub-label-free look.
+    private static ShapeCtx ShapeContext(Ctx x, List<Line> lines, int cellsLeft)
+    {
+        var useSub = false;
+        foreach (var line in lines)
+            useSub |= !line.Numbers && !line.Entries[0].Metric.IsFrametime;
+        int subW = 0, barVal = 0, barUnit = 0;
+        foreach (var line in lines)
+        {
+            if (line.Numbers) continue;
+            var e = line.Entries[0];
+            if (useSub) subW = Math.Max(subW, x.Measure(PerfFont.Unit, e.Metric.SubLabel));
+            if (e.Show == PerfShow.Bar && !e.Metric.IsCores)
+            {
+                barVal = Math.Max(barVal, x.Measure(PerfFont.Value, e.Template));
+                if (e.Metric.Unit.Length > 0) barUnit = Math.Max(barUnit, x.Measure(PerfFont.Unit, e.Metric.Unit));
+            }
+        }
+        return new ShapeCtx(useSub, subW, cellsLeft + (useSub ? subW + x.Px(ShapeGap) : 0), barVal, barUnit);
+    }
+
+    private static int ShapeStart(Entry e, Line line, ShapeCtx sc, int cellsLeft, int left) =>
+        sc.UseSub ? sc.TrackLeft : e.Metric.IsFrametime && !line.Labeled ? left : cellsLeft;
+
+    // Blocks are runs of one group. Number items fill a line up to the cell limit; every bar or graph takes its own line.
     private static List<Line> BuildLines(List<Entry> entries)
     {
         var lines = new List<Line>();
         Line? numbers = null;
         PerfGroup? group = null;
+        var blockHasLine = false;
+        Line NewLine(Entry e, bool isNumbers)
+        {
+            var line = new Line { Group = e.Metric.Group, Numbers = isNumbers };
+            line.Labeled = !blockHasLine && PerfMetrics.GroupLabel(e.Metric.Group).Length > 0;
+            blockHasLine = true;
+            lines.Add(line);
+            return line;
+        }
         foreach (var e in entries)
         {
-            var newBlock = group != e.Metric.Group;
-            group = e.Metric.Group;
-            if (newBlock) numbers = null;
+            if (group != e.Metric.Group)
+            {
+                group = e.Metric.Group;
+                numbers = null;
+                blockHasLine = false;
+            }
             Line line;
             if (e.Show == PerfShow.Number)
             {
-                if (numbers is null)
-                {
-                    numbers = new Line { Group = e.Metric.Group, Numbers = true };
-                    lines.Add(numbers);
-                    if (newBlock) numbers.Labeled = PerfMetrics.GroupLabel(e.Metric.Group).Length > 0;
-                }
+                if (numbers is null || numbers.Entries.Count >= MaxCellsPerLine) numbers = NewLine(e, true);
                 line = numbers;
             }
             else
             {
                 numbers = null;
-                line = new Line { Group = e.Metric.Group };
-                lines.Add(line);
-                if (newBlock) line.Labeled = PerfMetrics.GroupLabel(e.Metric.Group).Length > 0;
+                line = NewLine(e, false);
             }
             line.Entries.Add(e);
         }
         return lines;
     }
 
-    // GPU and CPU number lines share columns by metric key while their orders agree; any other line lays out alone.
+    // Column N of every GPU or CPU number line shares one x; other groups lay their lines out alone.
     private static void AssignColumns(Ctx x, List<Line> lines, int cellsLeft)
     {
         var shared = new ColumnSet();
@@ -274,38 +304,38 @@ internal static class PerfOverlayLayout
         foreach (var line in lines)
         {
             if (!line.Numbers) continue;
-            if (line.Group is PerfGroup.Gpu or PerfGroup.Cpu && TryAlign(shared, line))
+            if (line.Group is PerfGroup.Gpu or PerfGroup.Cpu)
             {
                 line.Columns = shared;
                 continue;
             }
             var own = new ColumnSet();
-            foreach (var e in line.Entries) own.Keys.Add(e.Metric.ColumnKey);
             line.Columns = own;
             sets.Add(own);
-        }
-        foreach (var set in sets)
-        {
-            var n = set.Keys.Count;
-            set.ValueW = new int[n];
-            set.UnitW = new int[n];
-            set.ValueRight = new int[n];
-            set.UnitLeft = new int[n];
         }
         foreach (var line in lines)
         {
             if (!line.Numbers) continue;
-            foreach (var e in line.Entries)
+            var set = line.Columns!;
+            for (var k = 0; k < line.Entries.Count; k++)
             {
-                var k = line.Columns!.Keys.IndexOf(e.Metric.ColumnKey);
-                line.Columns.ValueW[k] = Math.Max(line.Columns.ValueW[k], x.Measure(PerfFont.Value, e.Template));
-                if (e.Metric.Unit.Length > 0) line.Columns.UnitW[k] = Math.Max(line.Columns.UnitW[k], x.Measure(PerfFont.Unit, e.Metric.Unit));
+                var e = line.Entries[k];
+                while (set.ValueW.Count <= k)
+                {
+                    set.ValueW.Add(0);
+                    set.UnitW.Add(0);
+                }
+                set.ValueW[k] = Math.Max(set.ValueW[k], x.Measure(PerfFont.Value, e.Template));
+                if (e.Metric.Unit.Length > 0) set.UnitW[k] = Math.Max(set.UnitW[k], x.Measure(PerfFont.Unit, e.Metric.Unit));
             }
         }
         foreach (var set in sets)
         {
+            var n = set.ValueW.Count;
+            set.ValueRight = new int[n];
+            set.UnitLeft = new int[n];
             var px = cellsLeft;
-            for (var k = 0; k < set.Keys.Count; k++)
+            for (var k = 0; k < n; k++)
             {
                 if (k > 0) px += x.CellGap;
                 set.ValueRight[k] = px + set.ValueW[k];
@@ -315,46 +345,22 @@ internal static class PerfOverlayLayout
         }
     }
 
-    private static bool TryAlign(ColumnSet set, Line line)
-    {
-        var keys = new List<string>(set.Keys);
-        var p = 0;
-        foreach (var e in line.Entries)
-        {
-            var found = keys.IndexOf(e.Metric.ColumnKey);
-            if (found >= 0)
-            {
-                if (found < p) return false;
-                p = found + 1;
-            }
-            else
-            {
-                keys.Insert(p++, e.Metric.ColumnKey);
-            }
-        }
-        set.Keys = keys;
-        return true;
-    }
-
-    private static int BaselineOf(Ctx x, Line line)
-    {
-        if (line.Entries[0].Metric.IsCores) return line.Top + (line.Height - x.Value.CapHeight) / 2 + x.Value.CapHeight;
-        if (line.Numbers || line.Entries[0].Show == PerfShow.Bar) return line.Top + x.Ink + x.Value.CapHeight;
-        return line.Top + x.Ink + (x.D.GraphH - x.Value.CapHeight) / 2 + x.Value.CapHeight;
-    }
+    // Every line centers its text on the same axis, so labels, values and sub-labels share a baseline.
+    private static int BaselineOf(Ctx x, Line line) => line.Top + (line.Height - x.Value.CapHeight) / 2 + x.Value.CapHeight;
 
     /// <summary>Adds the slots of one line and returns its right edge. <paramref name="frameWidth"/> sets the frame-time graph's width.</summary>
-    private static int PlaceLine(Ctx x, Line line, int cellsLeft, int left, int frameWidth)
+    private static int PlaceLine(Ctx x, Line line, ShapeCtx sc, int cellsLeft, int left, int frameWidth)
     {
-        var right = left;
-        var valueTop = line.Top + x.Ink - x.Value.InternalLeading;
-        var unitTop = line.Top + x.Ink - x.Unit.InternalLeading;
+        var baseline = BaselineOf(x, line);
+        var valueTop = baseline - x.Value.CapHeight - x.Value.InternalLeading;
+        var unitTop = valueTop + x.Value.InternalLeading - x.Unit.InternalLeading;
         if (line.Numbers)
         {
-            foreach (var e in line.Entries)
+            var right = left;
+            var set = line.Columns!;
+            for (var k = 0; k < line.Entries.Count; k++)
             {
-                var k = line.Columns!.Keys.IndexOf(e.Metric.ColumnKey);
-                var set = line.Columns;
+                var e = line.Entries[k];
                 var slot = NewSlot(e, PerfShape.None);
                 slot.HasText = true;
                 slot.ValueRight = set.ValueRight[k];
@@ -371,7 +377,9 @@ internal static class PerfOverlayLayout
         }
 
         var entry = line.Entries[0];
-        var start = entry.Metric.IsFrametime && !line.Labeled ? left : cellsLeft;
+        var start = ShapeStart(entry, line, sc, cellsLeft, left);
+        if (sc.UseSub)
+            x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Unit, entry.Metric.SubLabel, cellsLeft, baseline - x.Unit.Ascent, default));
         if (entry.Metric.IsCores)
         {
             var coresTop = line.Top + (line.Height - x.D.SparkH) / 2;
@@ -387,21 +395,19 @@ internal static class PerfOverlayLayout
         var isBar = entry.Show == PerfShow.Bar;
         var shapeW = isBar ? x.D.BarW : frameWidth > 0 ? frameWidth : x.D.GraphW;
         var shapeH = isBar ? x.D.BarH : x.D.GraphH;
-        var top = isBar ? line.Top + (line.Height - shapeH) / 2 : line.Top + x.Ink;
+        var top = line.Top + (line.Height - shapeH) / 2;
         var rect = new PerfRect(start, top, start + shapeW, top + shapeH);
         var s = NewSlot(entry, isBar ? PerfShape.Bar : entry.Metric.IsFrametime ? PerfShape.FrameGraph : PerfShape.Sparkline);
         s.ShapeRect = rect;
         if (isBar) x.Statics.Add(new PerfStatic(PerfStaticKind.Track, PerfFont.Value, "", 0, 0, rect));
         if (entry.Metric.IsFrametime) x.FrameGraphWidth = shapeW;
-        var textLeft = rect.Right + x.CellGap;
-        var valueW = x.Measure(PerfFont.Value, entry.Template);
-        var unitW = entry.Metric.Unit.Length > 0 ? x.Measure(PerfFont.Unit, entry.Metric.Unit) : 0;
-        var textValueTop = isBar ? valueTop : rect.Top + (shapeH - x.Value.CapHeight) / 2 - x.Value.InternalLeading;
+        var valueW = isBar ? sc.BarValueWidth : x.Measure(PerfFont.Value, entry.Template);
+        var unitW = isBar ? sc.BarUnitWidth : entry.Metric.Unit.Length > 0 ? x.Measure(PerfFont.Unit, entry.Metric.Unit) : 0;
         s.HasText = true;
-        s.ValueRight = textLeft + valueW;
-        s.ValueTop = textValueTop;
+        s.ValueRight = rect.Right + x.CellGap + valueW;
+        s.ValueTop = valueTop;
         s.UnitLeft = s.ValueRight + x.UnitGap;
-        s.UnitTop = textValueTop + x.Value.InternalLeading - x.Unit.InternalLeading;
+        s.UnitTop = unitTop;
         s.Unit = entry.Metric.Unit;
         var textEnd = s.ValueRight + (unitW > 0 ? x.UnitGap + unitW : 0);
         s.Ink = new PerfRect(rect.Left - x.Ink, line.Top, textEnd + x.Ink, line.Top + line.Height);
@@ -438,10 +444,12 @@ internal static class PerfOverlayLayout
         var cx = x.Pad + x.Ink;
         var right = cx;
         PerfGroup? group = null;
+        var lastTag = "";
         var sepW = Math.Max(1, x.Px(1));
         foreach (var e in entries)
         {
-            if (group != e.Metric.Group)
+            var tag = StripTag(e);
+            if (group != e.Metric.Group || tag != lastTag)
             {
                 if (group is not null)
                 {
@@ -450,7 +458,7 @@ internal static class PerfOverlayLayout
                     cx += sepW + x.Px(SeparatorGap);
                 }
                 group = e.Metric.Group;
-                var tag = PerfMetrics.GroupLabel(e.Metric.Group);
+                lastTag = tag;
                 if (tag.Length > 0)
                 {
                     x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Label, tag, cx, baseline - x.Label.Ascent, default));
@@ -466,6 +474,9 @@ internal static class PerfOverlayLayout
         }
         return Finish(x, right + x.Ink + x.Pad, top + lineH + x.Pad);
     }
+
+    // gpu.vram reads as its own block so its tag is not a second GPU.
+    private static string StripTag(Entry e) => e.Metric.Id == "gpu.vram" ? "VRAM" : PerfMetrics.GroupLabel(e.Metric.Group);
 
     private static int PlaceStripItem(Ctx x, Entry e, int cx, int top, int lineH, int valueTop, int unitTop)
     {
