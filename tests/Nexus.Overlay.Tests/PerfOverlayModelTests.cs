@@ -88,8 +88,8 @@ public class PerfOverlayModelTests
     {
         const string json = """
             {"game":true,"presenting":true,
-             "items":[{"id":"gpu.temp","v":41,"level":"warn"},{"id":"cpu.cores","v":30,"cores":[10,50]},{"id":"gpu.vram","v":6000,"total":16384}],
-             "frameTimesMs":[5.5,6.1],"medianMs":5.8}
+             "items":[{"id":"gpu.temp","v":41,"level":"warn"},{"id":"cpu.cores","v":30,"cores":[10,50]},{"id":"frametime","v":7.1,"peak":22.4},{"id":"gpu.vram","v":6000,"total":16384}],
+             "medianMs":5.8}
             """;
         var feed = JsonSerializer.Deserialize(json, ApiJson.Default.PerfFeed)!;
         Assert.True(feed.Game && feed.Presenting);
@@ -97,7 +97,7 @@ public class PerfOverlayModelTests
         Assert.Equal(new[] { 10.0, 50.0 }, feed.Find("cpu.cores")!.Cores);
         Assert.Equal(16384, feed.Find("gpu.vram")!.Total);
         Assert.Null(feed.Find("fps"));
-        Assert.Equal(new[] { 5.5f, 6.1f }, feed.FrameTimesMs);
+        Assert.Equal(5.8, feed.MedianMs);
     }
 
     [Theory]
@@ -287,17 +287,48 @@ public class PerfOverlayModelTests
     }
 
     [Fact]
-    public void Frame_times_repaint_only_when_they_change()
+    public void The_frame_time_graph_takes_one_point_per_tick_the_worst_frame_of_the_second_while_the_readout_stays_the_average()
     {
         var rt = new PerfItemRuntime();
         var item = Item("frametime", PerfShow.Graph);
-        var feed = new PerfFeed { FrameTimesMs = new[] { 5f, 6f }, MedianMs = 5.5, Items = { new PerfReading { Id = "frametime", V = 6 } } };
+        var feed = new PerfFeed { MedianMs = 5.5, Items = { new PerfReading { Id = "frametime", V = 6.9, Peak = 7.4 } } };
         rt.Apply(item, feed.Find("frametime"), feed, Now);
+        Assert.Equal(1, rt.HistoryCount);
+        Assert.Equal(7.4f, rt.History(0));
+        Assert.Equal("6.9", rt.Text.ToString());
+        Assert.Equal(5.5f, rt.FrameMedian);
         rt.MarkDrawn();
-        Assert.False(rt.Apply(item, feed.Find("frametime"), feed, Now));
-        feed.FrameTimesMs = new[] { 6f, 7f };
+        feed.Items[0].Peak = 31;
         Assert.True(rt.Apply(item, feed.Find("frametime"), feed, Now));
-        Assert.Equal(new[] { 6f, 7f }, rt.Frames.ToArray());
+        Assert.Equal(2, rt.HistoryCount);
+        Assert.Equal(31f, rt.History(1));
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(240)]
+    public void The_graph_advances_one_point_per_tick_at_any_frame_rate_and_keeps_sixty_seconds(int fps)
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("frametime", PerfShow.Graph);
+        for (var tick = 0; tick < 75; tick++)
+        {
+            var feed = new PerfFeed { Items = { new PerfReading { Id = "frametime", V = 1000.0 / fps, Peak = tick == 70 ? 150 : 1000.0 / fps * 1.1 } } };
+            rt.Apply(item, feed.Find("frametime"), feed, Now);
+        }
+        Assert.Equal(PerfItemRuntime.HistorySize, rt.HistoryCount);
+        // The stutter sat at tick 70, so it is the 5th newest of 75, whatever the frame rate.
+        Assert.Equal(150f, rt.History(PerfItemRuntime.HistorySize - 1 - 4));
+    }
+
+    [Fact]
+    public void A_frame_time_graph_without_a_peak_falls_back_to_the_current_value()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("frametime", PerfShow.Graph);
+        var feed = new PerfFeed { Items = { new PerfReading { Id = "frametime", V = 8 } } };
+        rt.Apply(item, feed.Find("frametime"), feed, Now);
+        Assert.Equal(8f, rt.History(0));
     }
 
     [Fact]
@@ -335,12 +366,12 @@ public class PerfOverlayModelTests
 
         var frames = new PerfItemRuntime();
         var frameItem = Item("frametime", PerfShow.Graph);
-        var feed = new PerfFeed { FrameTimesMs = new[] { 5f, 6f }, Items = { new PerfReading { Id = "frametime", V = 6 } } };
+        var feed = new PerfFeed { Items = { new PerfReading { Id = "frametime", V = 6, Peak = 9 } } };
         frames.Apply(frameItem, feed.Find("frametime"), feed, Now, editing: true);
-        Assert.Equal(2, frames.Frames.Length);
+        Assert.Equal(1, frames.HistoryCount);
         var idle = new PerfFeed();
         frames.Apply(frameItem, null, idle, Now, editing: true);
-        Assert.Equal(0, frames.Frames.Length);
+        Assert.Equal(0, frames.HistoryCount);
     }
 
     [Fact]

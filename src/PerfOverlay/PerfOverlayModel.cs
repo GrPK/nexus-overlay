@@ -272,12 +272,10 @@ internal sealed class PerfItemRuntime
     private readonly char[] _text = new char[PerfFormat.MaxChars];
     private readonly float[] _history = new float[HistorySize];
     private readonly float[] _cores = new float[MaxCores];
-    private readonly float[] _frames = new float[PerfGraph.MaxFrames];
     private int _historyCount;
     private int _historyHead;
     private int _textLength;
     private int _coreCount;
-    private int _frameCount;
     private float _frameMedian;
     private long _clockMinute = -1;
 
@@ -295,7 +293,6 @@ internal sealed class PerfItemRuntime
     public int CoreCount => _coreCount;
     public ReadOnlySpan<float> Cores => _cores.AsSpan(0, _coreCount);
     public int HistoryCount => _historyCount;
-    public ReadOnlySpan<float> Frames => _frames.AsSpan(0, _frameCount);
     public float FrameMedian => _frameMedian;
 
     public float History(int index) => _history[(_historyHead + index) % HistorySize];
@@ -363,18 +360,14 @@ internal sealed class PerfItemRuntime
             _coreCount = count;
         }
 
-        if (metric.IsFrametime && item.Show == PerfShow.Graph && feed is not null)
+        if (metric.IsFrametime && item.Show == PerfShow.Graph)
         {
-            var times = feed.FrameTimesMs ?? Array.Empty<float>();
-            var count = Math.Min(times.Length, _frames.Length);
-            var start = times.Length - count;
-            if (count != _frameCount || !times.AsSpan(start, count).SequenceEqual(_frames.AsSpan(0, count))) changed = true;
-            times.AsSpan(start, count).CopyTo(_frames);
-            _frameCount = count;
-            _frameMedian = feed.MedianMs is { } m && double.IsFinite(m) ? (float)m : 0;
+            _frameMedian = feed?.MedianMs is { } m && double.IsFinite(m) ? (float)m : 0;
+            // The frame-time graph plots the worst frame of each second, one point per tick like every other graph.
+            if (reading?.Peak is { } peak && double.IsFinite(peak)) value = (float)peak;
         }
 
-        if (present && item.Show == PerfShow.Graph && !metric.IsFrametime)
+        if (present && item.Show == PerfShow.Graph)
         {
             // A graph moves every tick: one more sample, so it always repaints.
             if (_historyCount < HistorySize)
@@ -398,10 +391,9 @@ internal sealed class PerfItemRuntime
             PlaceholderText.CopyTo(buffer);
             level = PerfLevel.Ok;
             // No stale trace behind a placeholder: a graph shows its empty baseline.
-            if (_historyCount > 0 || _frameCount > 0) changed = true;
+            if (_historyCount > 0) changed = true;
             _historyCount = 0;
             _historyHead = 0;
-            _frameCount = 0;
             if (metric.IsCores)
             {
                 if (_coreCount != PlaceholderCores) changed = true;
@@ -440,7 +432,6 @@ internal sealed class PerfItemRuntime
         _historyHead = 0;
         _textLength = 0;
         _coreCount = 0;
-        _frameCount = 0;
         _clockMinute = -1;
         Present = false;
         IsPlaceholder = false;

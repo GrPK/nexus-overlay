@@ -11,7 +11,8 @@ internal sealed unsafe class PerfPainter
     private bool[] _changed = Array.Empty<bool>();
     private bool[] _dirty = Array.Empty<bool>();
     private uint[] _base = Array.Empty<uint>();
-    private readonly float[] _scratch = new float[PerfGraph.MaxFrames];
+    private readonly float[] _scratch = new float[PerfItemRuntime.HistorySize];
+    private readonly float[] _series = new float[PerfItemRuntime.HistorySize];
 
     public PerfOverlayConfig Config { get; set; } = new();
     public PerfGlyphAtlas Atlas { get; set; } = null!;
@@ -131,9 +132,12 @@ internal sealed unsafe class PerfPainter
                 DrawCores(px, w, clip, slot, rt, baseColor);
                 break;
             case PerfShape.FrameGraph:
-                var median = rt.FrameMedian > 0 ? rt.FrameMedian : PerfGraph.Median(rt.Frames, _scratch);
-                DrawLineGraph(px, w, clip, slot.ShapeRect, layout, rt.Frames, PerfGraph.TopMs(median),
-                    PerfGraph.FramesFor(slot.ShapeRect.Width), median, baseColor, outline);
+                // One point per tick (the worst frame of that second), drawn like any history graph but scaled and marked by the stutter rule.
+                for (var i = 0; i < rt.HistoryCount; i++) _series[i] = rt.History(i);
+                var series = new ReadOnlySpan<float>(_series, 0, rt.HistoryCount);
+                var median = rt.FrameMedian > 0 ? rt.FrameMedian : PerfGraph.Median(series, _scratch);
+                DrawLineGraph(px, w, clip, slot.ShapeRect, layout, series, PerfGraph.TopMs(median),
+                    PerfItemRuntime.HistorySize, median, baseColor, outline);
                 break;
             case PerfShape.Sparkline:
                 DrawHistory(px, w, clip, slot, rt, layout, baseColor, outline);

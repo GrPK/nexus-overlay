@@ -117,7 +117,6 @@ public class PerfOverlayLayoutTests
             Assert.Equal(slot.ShapeRect.Right + 9, slot.ValueRight);
         }
         Assert.Equal(Slot(layout, 0).ShapeRect.Width, Slot(layout, 2).ShapeRect.Width);
-        Assert.Equal(Slot(layout, 0).ShapeRect.Width, layout.FrameGraphWidth);
     }
 
     [Fact]
@@ -194,14 +193,12 @@ public class PerfOverlayLayoutTests
     }
 
     [Fact]
-    public void The_frame_graph_spans_the_lines_above_and_sets_the_frame_request_width()
+    public void The_frame_graph_spans_the_lines_above()
     {
         var layout = Compile(Config("stacked", Standard));
         var graph = Slot(layout, 12);
-        Assert.Equal(graph.ShapeRect.Width, layout.FrameGraphWidth);
         Assert.True(graph.ShapeRect.Width >= 140);
         Assert.True(graph.ValueRight > graph.ShapeRect.Right);
-        Assert.Equal(0, Compile(Config("stacked", "fps")).FrameGraphWidth);
     }
 
     [Fact]
@@ -385,7 +382,6 @@ public class PerfOverlayLayoutTests
         Assert.Equal(1, lines);
         Assert.Equal(PerfShape.FrameGraph, Slot(layout, 2).Shape);
         Assert.True(Slot(layout, 2).ShapeRect.Width < 140);
-        Assert.Equal(56, layout.FrameGraphWidth);
     }
 
     [Fact]
@@ -585,16 +581,9 @@ public class PerfGraphTests
     }
 
     [Fact]
-    public void Frames_requested_match_the_width_up_to_the_cap()
-    {
-        Assert.Equal(240, PerfGraph.FramesFor(240));
-        Assert.Equal(PerfGraph.MaxFrames, PerfGraph.FramesFor(4000));
-    }
-
-    [Fact]
     public void Median_of_even_and_odd_runs()
     {
-        var scratch = new float[PerfGraph.MaxFrames];
+        var scratch = new float[PerfItemRuntime.HistorySize];
         Assert.Equal(2, PerfGraph.Median(new[] { 3f, 1f, 2f }, scratch));
         Assert.Equal(2.5, PerfGraph.Median(new[] { 4f, 1f, 2f, 3f }, scratch));
         Assert.Equal(0, PerfGraph.Median(Array.Empty<float>(), scratch));

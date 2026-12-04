@@ -70,11 +70,11 @@ internal sealed class NexusApi
     /// One performance-overlay tick, sent synchronously from the overlay's own
     /// thread so no thread-pool work competes with a game. Null = failed.
     /// </summary>
-    public PerfFeed? GetPerfFeed(int frames)
+    public PerfFeed? GetPerfFeed()
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"/overlay/perf?frames={frames}");
+            using var req = new HttpRequestMessage(HttpMethod.Get, "/overlay/perf");
             if (!string.IsNullOrEmpty(Token))
                 req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token);
             using var cts = new System.Threading.CancellationTokenSource(PerfFeedTimeout);
@@ -218,8 +218,7 @@ internal sealed class PerfFeed
     /// <summary>The focused app presents frames.</summary>
     public bool Presenting { get; set; }
     public List<PerfReading> Items { get; set; } = new();
-    /// <summary>Newest present-to-present intervals in ms, oldest first; empty unless the frame-time graph is shown.</summary>
-    public float[] FrameTimesMs { get; set; } = Array.Empty<float>();
+    /// <summary>Median frame time, for the frame-time graph's scale and stutter rule.</summary>
     public double? MedianMs { get; set; }
 
     /// <summary>The reading of <paramref name="id"/>, or null; a scan, so a tick allocates nothing.</summary>
@@ -241,6 +240,8 @@ internal sealed class PerfReading
     public double? Total { get; set; }
     /// <summary>"ok" | "warn" | "critical".</summary>
     public string? Level { get; set; }
+    /// <summary>The worst frame time of the last second (frametime): the graph's one point per tick.</summary>
+    public double? Peak { get; set; }
     /// <summary>Per-core load in percent (cpu.cores).</summary>
     public double[]? Cores { get; set; }
 }

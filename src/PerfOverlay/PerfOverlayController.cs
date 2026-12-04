@@ -24,7 +24,7 @@ internal sealed class PerfOverlayController
         get { lock (_gate) return _thread is not null; }
     }
 
-    public void Apply(Func<int, PerfFeed?> fetch, PerfOverlayState? state)
+    public void Apply(Func<PerfFeed?> fetch, PerfOverlayState? state)
     {
         var config = PerfOverlayConfig.From(state);
         if (!config.Enabled)

@@ -57,8 +57,6 @@ internal sealed class PerfCompiledLayout
     public int Width, Height, OutlineRadius, LineThickness;
     public PerfSlot[] Slots = Array.Empty<PerfSlot>();
     public PerfStatic[] Statics = Array.Empty<PerfStatic>();
-    /// <summary>Width of the frame-time graph, 0 without one; the fetch asks for this many frames.</summary>
-    public int FrameGraphWidth;
 }
 
 internal static class PerfOverlayLayout
@@ -151,7 +149,6 @@ internal static class PerfOverlayLayout
         public readonly Dims D;
         public readonly List<PerfSlot> Slots = new();
         public readonly List<PerfStatic> Statics = new();
-        public int FrameGraphWidth;
 
         public Ctx(PerfOverlayConfig config, double scale, Func<PerfFont, string, int> measure, Func<PerfFont, PerfFontMetrics> metrics, int coreCount)
         {
@@ -452,7 +449,6 @@ internal static class PerfOverlayLayout
         var s = NewSlot(entry, isBar ? PerfShape.Bar : entry.Metric.IsFrametime ? PerfShape.FrameGraph : PerfShape.Sparkline);
         s.ShapeRect = rect;
         if (isBar) x.Statics.Add(new PerfStatic(PerfStaticKind.Track, PerfFont.Value, "", 0, 0, rect));
-        if (entry.Metric.IsFrametime) x.FrameGraphWidth = shapeW;
         var valueW = x.Measure(PerfFont.Value, entry.Template);
         var unitW = entry.Metric.Unit.Length > 0 ? x.Measure(PerfFont.Unit, entry.Metric.Unit) : 0;
         s.HasText = true;
@@ -562,7 +558,6 @@ internal static class PerfOverlayLayout
                 slot.Shape = isBar ? PerfShape.Bar : e.Metric.IsFrametime ? PerfShape.FrameGraph : PerfShape.Sparkline;
                 slot.ShapeRect = shape;
                 if (isBar) x.Statics.Add(new PerfStatic(PerfStaticKind.Track, PerfFont.Value, "", 0, 0, shape));
-                if (e.Metric.IsFrametime) x.FrameGraphWidth = w;
                 cx = shape.Right + x.Px(ShapeGap);
             }
             if (e.Metric.Prefix.Length > 0)
@@ -614,7 +609,6 @@ internal static class PerfOverlayLayout
             LineThickness = Math.Max(1, x.Px(1.25)),
             Slots = slots,
             Statics = x.Statics.ToArray(),
-            FrameGraphWidth = x.FrameGraphWidth,
         };
     }
 
@@ -641,12 +635,8 @@ internal static class PerfOverlayLayout
 /// <summary>Graph math: vertical scale, stutter marks, and pixel positions.</summary>
 internal static class PerfGraph
 {
-    public const int MaxFrames = 512;
     private const float MinTopMs = 8f;
     private const float TopStepMs = 5f;
-
-    /// <summary>One pixel per frame up to the service's cap.</summary>
-    public static int FramesFor(int graphWidth) => Math.Clamp(graphWidth, 2, MaxFrames);
 
     /// <summary>The value at the graph's top edge: a round number about 2.5x the median, so steady pacing sits low and spikes stand out.</summary>
     public static float TopMs(double medianMs)
@@ -672,7 +662,7 @@ internal static class PerfGraph
         return graph.Bottom - 1 - (int)Math.Round(f * (graph.Height - 1));
     }
 
-    /// <summary>Frames are right-aligned, <paramref name="capacity"/> frames spanning the width, so a short history grows in from the right.</summary>
+    /// <summary>Points are right-aligned, <paramref name="capacity"/> points spanning the width, so a short history grows in from the right.</summary>
     public static int X(int index, int count, int capacity, PerfRect graph)
     {
         if (capacity <= 1) return graph.Right - 1;

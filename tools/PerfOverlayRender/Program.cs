@@ -84,6 +84,38 @@ foreach (var scalePercent in new[] { 100, 150 })
         WritePng(Path.Combine(outDir, $"plate-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));
 }
 
+// The frame-time graph is one point per tick, the worst frame of that second, so it scrolls at the same pace at any frame rate.
+// A stutter happens at tick 50; each row is the graph a few ticks later, at 60 and at 240 fps.
+{
+    var preset = presets.Single(p => p.Name == "frames");
+    var tiles = new List<(string Name, uint[] Pixels, int W, int H)>();
+    foreach (var fps in new[] { 60, 240 })
+    {
+        var step = 1000.0 / fps;
+        PerfFeed Frames(int tick) => new()
+        {
+            Game = true,
+            Presenting = true,
+            MedianMs = step,
+            Items =
+            {
+                new PerfReading { Id = "fps", V = fps },
+                new PerfReading { Id = "fps.low1", V = fps * 0.7 },
+                new PerfReading { Id = "fps.avg", V = fps * 0.98 },
+                new PerfReading { Id = "frametime", V = step, Peak = tick == 50 ? 140 : step * (1.1 + 0.15 * Math.Sin(tick * 0.9)) },
+            },
+        };
+        foreach (var snapshot in new[] { 52, 56, 60, 64 })
+        {
+            var state = new PerfOverlayState { Enabled = true, Layout = "stacked", GraphSize = "medium", ScalePercent = 100, Items = preset.Items.Select(Item).ToList() };
+            var (pixels, w, h) = Render(PerfOverlayConfig.From(state), 1.0, Frames, ticks: snapshot + 1);
+            tiles.Add(($"fps{fps}-tick{snapshot}", pixels, w, h));
+        }
+    }
+    foreach (var (bgName, bg) in new[] { ("gray", 0x808080u), ("white", 0xFFFFFFu) })
+        WritePng(Path.Combine(outDir, $"frametime-pace-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));
+}
+
 // Custom sensor lines: a label of its own, units and tags from the sensor type, a label at the cap, and sources without a reading.
 foreach (var scalePercent in new[] { 100, 150 })
 foreach (var editing in new[] { false, true })
@@ -142,7 +174,7 @@ static PerfItemState Item(string spec)
     };
 }
 
-static (uint[] Pixels, int W, int H) Render(PerfOverlayConfig config, double scale, Func<int, PerfFeed>? feeds = null)
+static (uint[] Pixels, int W, int H) Render(PerfOverlayConfig config, double scale, Func<int, PerfFeed>? feeds = null, int ticks = 4)
 {
     feeds ??= Feed;
     using var atlas = new PerfGlyphAtlas(scale, config.Outline);
@@ -153,7 +185,7 @@ static (uint[] Pixels, int W, int H) Render(PerfOverlayConfig config, double sca
     var widen = new bool[items.Length];
     var cores = 0;
     var now = new DateTime(2026, 1, 1, 14, 38, 0);
-    for (var tick = 0; tick < 4; tick++)
+    for (var tick = 0; tick < ticks; tick++)
     {
         var feed = feeds(tick);
         for (var i = 0; i < items.Length; i++)
@@ -187,25 +219,19 @@ static PerfFeed SensorFeed(int tick)
 
 static PerfFeed Feed(int tick)
 {
-    var times = new float[200];
-    for (var i = 0; i < times.Length; i++) times[i] = 6.9f + 0.6f * MathF.Sin(i * 0.4f);
-    times[60] = 31f;
-    times[61] = 9f;
-    times[140] = 24f;
     var cores = new double[16];
     for (var i = 0; i < cores.Length; i++) cores[i] = (i * 37 + tick * 5) % 100;
     return new PerfFeed
     {
         Game = true,
         Presenting = true,
-        FrameTimesMs = times,
         MedianMs = 6.9,
         Items =
         {
             new PerfReading { Id = "fps", V = 142.3 },
             new PerfReading { Id = "fps.low1", V = 98.1 },
             new PerfReading { Id = "fps.avg", V = 131.4 },
-            new PerfReading { Id = "frametime", V = 7.04 },
+            new PerfReading { Id = "frametime", V = 7.04, Peak = tick == 2 ? 31 : 7.9 },
             new PerfReading { Id = "gpu.load", V = 37 + tick },
             new PerfReading { Id = "gpu.temp", V = 64, Level = "ok" },
             new PerfReading { Id = "gpu.hotspot", V = 71 },

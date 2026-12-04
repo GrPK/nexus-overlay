@@ -34,7 +34,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     [ThreadStatic] private static PerfOverlayWindow? _current;
 
     private readonly PerfOverlayController _controller;
-    private readonly Func<int, PerfFeed?> _fetch;
+    private readonly Func<PerfFeed?> _fetch;
     private IntPtr _hwnd;
     private IntPtr _hook;
     private PerfOverlayConfig _config = new();
@@ -47,7 +47,6 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private PerfItemRuntime[] _items = Array.Empty<PerfItemRuntime>();
     private bool[] _present = Array.Empty<bool>();
     private bool[] _widen = Array.Empty<bool>();
-    private bool _wantsFrameGraph;
     private readonly PerfPainter _painter = new();
     private readonly Action _tickAction;
     private IntPtr _memDc;
@@ -61,7 +60,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private int _y = int.MinValue;
     private List<(string Id, Native.RECT Bounds)>? _displays;
 
-    private PerfOverlayWindow(PerfOverlayController controller, Func<int, PerfFeed?> fetch)
+    private PerfOverlayWindow(PerfOverlayController controller, Func<PerfFeed?> fetch)
     {
         _controller = controller;
         _fetch = fetch;
@@ -69,7 +68,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     }
 
     /// <summary>Thread body: create the window, pump its messages until WM_QUIT, tear down.</summary>
-    public static void Run(PerfOverlayController controller, Func<int, PerfFeed?> fetch)
+    public static void Run(PerfOverlayController controller, Func<PerfFeed?> fetch)
     {
         var window = new PerfOverlayWindow(controller, fetch);
         try
@@ -232,8 +231,6 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
             for (var i = 0; i < _items.Length; i++) _items[i] = new PerfItemRuntime();
             _present = new bool[_items.Length];
             _widen = new bool[_items.Length];
-            _wantsFrameGraph = false;
-            foreach (var item in config.Items) _wantsFrameGraph |= item.Metric is { IsFrametime: true } && item.Show == PerfShow.Graph;
             _layout = null;
         }
         else if (!old.SameLook(config))
@@ -261,8 +258,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
     private void Tick()
     {
         ArmCadence();
-        var frames = PerfGraph.FramesFor(_layout?.FrameGraphWidth is > 0 and var g ? g : 200);
-        var feed = _fetch(_wantsFrameGraph ? frames : 0);
+        var feed = _fetch();
         _feedMisses = feed is null ? _feedMisses + 1 : 0;
         if (!PerfVisibility.Visible(_config, feed is not null, _shown, _feedMisses))
         {
