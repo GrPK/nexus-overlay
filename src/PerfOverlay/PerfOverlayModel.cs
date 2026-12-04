@@ -421,6 +421,11 @@ internal sealed class PerfItemRuntime
             length = PlaceholderText.Length;
             PlaceholderText.CopyTo(buffer);
             level = PerfLevel.Ok;
+            // No stale trace behind a placeholder: a graph shows its empty baseline.
+            if (_historyCount > 0 || _frameCount > 0) changed = true;
+            _historyCount = 0;
+            _historyHead = 0;
+            _frameCount = 0;
             if (metric.IsCores)
             {
                 if (_coreCount != PlaceholderCores) changed = true;

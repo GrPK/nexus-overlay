@@ -296,6 +296,30 @@ public class PerfOverlayModelTests
     }
 
     [Fact]
+    public void A_graph_whose_sensor_drops_out_while_editing_shows_an_empty_baseline_not_its_old_trace()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("gpu.power", PerfShow.Graph);
+        for (var i = 0; i < 5; i++) rt.Apply(item, new PerfReading { Id = "gpu.power", V = 100 + i }, null, Now, editing: true);
+        Assert.Equal(5, rt.HistoryCount);
+        rt.MarkDrawn();
+        Assert.True(rt.Apply(item, null, null, Now, editing: true));
+        Assert.True(rt.IsPlaceholder);
+        Assert.Equal(0, rt.HistoryCount);
+        rt.Apply(item, new PerfReading { Id = "gpu.power", V = 50 }, null, Now, editing: true);
+        Assert.Equal(1, rt.HistoryCount);
+
+        var frames = new PerfItemRuntime();
+        var frameItem = Item("frametime", PerfShow.Graph);
+        var feed = new PerfFeed { FrameTimesMs = new[] { 5f, 6f }, Items = { new PerfReading { Id = "frametime", V = 6 } } };
+        frames.Apply(frameItem, feed.Find("frametime"), feed, Now, editing: true);
+        Assert.Equal(2, frames.Frames.Length);
+        var idle = new PerfFeed();
+        frames.Apply(frameItem, null, idle, Now, editing: true);
+        Assert.Equal(0, frames.Frames.Length);
+    }
+
+    [Fact]
     public void Outside_editing_a_missing_reading_stays_absent()
     {
         var rt = new PerfItemRuntime();
