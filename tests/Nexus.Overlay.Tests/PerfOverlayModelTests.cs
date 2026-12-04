@@ -19,7 +19,7 @@ public class PerfOverlayModelTests
         const string json = """
             {"perfOverlay":{"enabled":true,"displayId":"MON-1","hideFromCapture":true,"corner":"bottom-center",
              "offsetX":900,"offsetY":12,"scalePercent":900,"layout":"strip","valueColor":"#112233","labelColor":"nope",
-             "outline":false,"plate":true,"plateOpacity":70,"plateColor":"#FFFFFF","thresholdColors":false,"graphSize":"large",
+             "outline":false,"plateOpacity":70,"thresholdColors":false,"graphSize":"large",
              "items":[{"id":"gpu.load","label":"GPU","metric":"gpu.load","show":"bar","color":"#00FF00","unit":"%","subLabel":"LOAD","format":"percent","template":"100"},
                       {"id":"gpu.load","label":"GPU","metric":"gpu.load","show":"number"},
                       {"id":"pump","label":"PUMP","show":"number","unit":"RPM","subLabel":"FAN","prefix":"","format":"tenths","template":"99.9"}]}}
@@ -39,7 +39,6 @@ public class PerfOverlayModelTests
         Assert.False(c.Outline);
         Assert.True(c.Plate);
         Assert.Equal(70, c.PlateOpacity);
-        Assert.Equal(0xFFFFFFFFu, c.PlateColor);
         Assert.False(c.ThresholdColors);
         Assert.Equal(PerfGraphSize.Large, c.GraphSize);
         Assert.Equal(2, c.Items.Length);
@@ -51,6 +50,16 @@ public class PerfOverlayModelTests
         Assert.Equal("", pump.Id);
         Assert.Equal(("PUMP", "RPM", PerfValueFormat.Tenths), (pump.Label, pump.Unit, pump.Format));
         Assert.False(pump.IsFrametime || pump.IsCores || pump.IsClock);
+    }
+
+    [Fact]
+    public void A_zero_opacity_means_no_plate_and_the_plate_color_is_fixed()
+    {
+        var none = PerfOverlayConfig.From(new PerfOverlayState { PlateOpacity = 0 });
+        Assert.False(none.Plate);
+        Assert.True(PerfOverlayConfig.From(new PerfOverlayState { PlateOpacity = 1 }).Plate);
+        Assert.Equal(0xFF000000u, PerfOverlayConfig.PlateColor);
+        Assert.Equal(0, PerfOverlayConfig.From(new PerfOverlayState()).PlateOpacity);
     }
 
     [Fact]
@@ -71,7 +80,7 @@ public class PerfOverlayModelTests
         Assert.NotEqual(Config(("fps", "number")), Config(("fps.avg", "number")));
         Assert.NotEqual(Config(("gpu.load", "number")), Config(("gpu.load", "bar")));
         Assert.True(Config(("fps", "number")).SameLook(Config(("fps", "number")) with { Corner = PerfCorner.BottomRight, OffsetX = 40, DisplayId = "x", HideFromCapture = true }));
-        Assert.False(Config(("fps", "number")).SameLook(Config(("fps", "number")) with { Plate = true }));
+        Assert.False(Config(("fps", "number")).SameLook(Config(("fps", "number")) with { PlateOpacity = 60 }));
     }
 
     [Fact]

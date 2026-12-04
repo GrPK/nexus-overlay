@@ -186,9 +186,8 @@ internal sealed class PerfOverlayState
     public string ValueColor { get; set; } = "#FF8A1F";
     public string LabelColor { get; set; } = "#C9CED8";
     public bool Outline { get; set; } = true;
-    public bool Plate { get; set; }
-    public int PlateOpacity { get; set; } = 60;
-    public string PlateColor { get; set; } = "#000000";
+    /// <summary>Backing plate opacity in percent; 0 draws none. The plate color is fixed.</summary>
+    public int PlateOpacity { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
     public List<PerfItemState>? Items { get; set; }

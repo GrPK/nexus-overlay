@@ -208,7 +208,7 @@ public class PerfOverlayLayoutTests
     public void The_plate_pads_every_side()
     {
         var bare = Compile(Config("stacked", Standard));
-        var plated = Compile(Config("stacked", Standard) with { Plate = true });
+        var plated = Compile(Config("stacked", Standard) with { PlateOpacity = 60 });
         Assert.Equal(bare.Width + 12, plated.Width);
         Assert.Equal(bare.Height + 12, plated.Height);
     }
@@ -462,7 +462,7 @@ public class PerfOverlayLayoutTests
     public void The_strip_with_the_plate_is_padded_and_tight()
     {
         var bare = Compile(Config("strip", "fps", "gpu.load"));
-        var plated = Compile(Config("strip", "fps", "gpu.load") with { Plate = true });
+        var plated = Compile(Config("strip", "fps", "gpu.load") with { PlateOpacity = 60 });
         Assert.Equal(bare.Width + 12, plated.Width);
         Assert.Equal(bare.Height + 12, plated.Height);
     }

@@ -7,18 +7,18 @@ using Nexus.Overlay.PerfOverlay;
 var outDir = args.Length > 0 ? args[0] : "render";
 Directory.CreateDirectory(outDir);
 
-var presets = new (string Name, string Layout, string[] Items, bool Plate, int Opacity, string Size)[]
+var presets = new (string Name, string Layout, string[] Items, int Opacity, string Size)[]
 {
-    ("fps", "stacked", new[] { "fps" }, false, 60, ""),
-    ("frames", "stacked", new[] { "fps", "fps.low1", "fps.avg", "frametime:graph" }, false, 60, ""),
-    ("strip", "strip", new[] { "fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram@VRAM" }, true, 60, ""),
-    ("standard", "stacked", new[] { "gpu.temp", "gpu.load", "gpu.clock", "gpu.power", "cpu.temp", "cpu.load", "cpu.clock", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime:graph" }, false, 60, ""),
+    ("fps", "stacked", new[] { "fps" }, 0, ""),
+    ("frames", "stacked", new[] { "fps", "fps.low1", "fps.avg", "frametime:graph" }, 0, ""),
+    ("strip", "strip", new[] { "fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram@VRAM" }, 60, ""),
+    ("standard", "stacked", new[] { "gpu.temp", "gpu.load", "gpu.clock", "gpu.power", "cpu.temp", "cpu.load", "cpu.clock", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime:graph" }, 0, ""),
     ("detailed", "stacked", new[]
     {
         "gpu.load:bar", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock", "gpu.power", "gpu.fan", "gpu.vram:bar",
         "cpu.load:bar", "cpu.temp", "cpu.clock", "cpu.power", "cpu.cores:bar", "ram.used:bar",
         "fps", "fps.low1", "fps.avg", "frametime:graph", "system.time",
-    }, true, 70, "large"),
+    }, 70, "large"),
 };
 
 foreach (var layoutName in new[] { "stacked", "strip" })
@@ -32,7 +32,6 @@ foreach (var scalePercent in new[] { 100, 150 })
         {
             Enabled = true,
             Layout = layoutName,
-            Plate = preset.Plate,
             PlateOpacity = preset.Opacity,
             GraphSize = size,
             ScalePercent = scalePercent,
@@ -60,7 +59,6 @@ foreach (var scalePercent in new[] { 100, 150 })
             Enabled = true,
             Editing = true,
             Layout = layoutName,
-            Plate = preset.Plate,
             PlateOpacity = preset.Opacity,
             GraphSize = "medium",
             ScalePercent = scalePercent,
@@ -72,6 +70,20 @@ foreach (var scalePercent in new[] { 100, 150 })
     foreach (var (bgName, bg) in new[] { ("gray", 0x808080u), ("white", 0xFFFFFFu) })
         WritePng(Path.Combine(outDir, $"editing-medium-{scalePercent}-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));
 }
+// The backing plate is one opacity: standard at 0 (none), 30, 60 and 100 percent.
+{
+    var tiles = new List<(string Name, uint[] Pixels, int W, int H)>();
+    foreach (var opacity in new[] { 0, 30, 60, 100 })
+    {
+        var preset = presets.Single(p => p.Name == "standard");
+        var state = new PerfOverlayState { Enabled = true, Layout = "stacked", PlateOpacity = opacity, GraphSize = "medium", ScalePercent = 100, Items = preset.Items.Select(Item).ToList() };
+        var (pixels, w, h) = Render(PerfOverlayConfig.From(state), 1.0);
+        tiles.Add(("plate-" + opacity, pixels, w, h));
+    }
+    foreach (var (bgName, bg) in new[] { ("gray", 0x808080u), ("white", 0xFFFFFFu) })
+        WritePng(Path.Combine(outDir, $"plate-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));
+}
+
 // Custom sensor lines: a label of its own, units and tags from the sensor type, a label at the cap, and sources without a reading.
 foreach (var scalePercent in new[] { 100, 150 })
 foreach (var editing in new[] { false, true })
@@ -84,7 +96,6 @@ foreach (var editing in new[] { false, true })
             Enabled = true,
             Editing = editing,
             Layout = layoutName,
-            Plate = true,
             PlateOpacity = 60,
             GraphSize = "medium",
             ScalePercent = scalePercent,

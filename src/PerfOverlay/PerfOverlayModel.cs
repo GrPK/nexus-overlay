@@ -51,9 +51,11 @@ internal sealed record PerfOverlayConfig
     public uint ValueColor { get; init; } = DefaultValueColor;
     public uint LabelColor { get; init; } = DefaultLabelColor;
     public bool Outline { get; init; } = true;
-    public bool Plate { get; init; }
-    public int PlateOpacity { get; init; } = 60;
-    public uint PlateColor { get; init; } = 0xFF000000;
+    /// <summary>Backing plate opacity in percent; 0 draws none.</summary>
+    public int PlateOpacity { get; init; }
+    public bool Plate => PlateOpacity > 0;
+    /// <summary>The plate is always this dark color.</summary>
+    public const uint PlateColor = 0xFF000000;
     public bool ThresholdColors { get; init; } = true;
     public PerfGraphSize GraphSize { get; init; } = PerfGraphSize.Medium;
     public PerfItemConfig[] Items { get; init; } = Array.Empty<PerfItemConfig>();
@@ -67,8 +69,8 @@ internal sealed record PerfOverlayConfig
         return Enabled == other.Enabled && DisplayId == other.DisplayId && HideFromCapture == other.HideFromCapture
             && Corner == other.Corner && OffsetX == other.OffsetX && OffsetY == other.OffsetY && ScalePercent == other.ScalePercent
             && Layout == other.Layout && ValueColor == other.ValueColor && LabelColor == other.LabelColor
-            && Outline == other.Outline && Plate == other.Plate && PlateOpacity == other.PlateOpacity
-            && PlateColor == other.PlateColor && ThresholdColors == other.ThresholdColors && GraphSize == other.GraphSize
+            && Outline == other.Outline && PlateOpacity == other.PlateOpacity
+            && ThresholdColors == other.ThresholdColors && GraphSize == other.GraphSize
             && Editing == other.Editing && Items.AsSpan().SequenceEqual(other.Items);
     }
 
@@ -87,8 +89,8 @@ internal sealed record PerfOverlayConfig
     /// <summary>Whether two configs compile to the same layout and atlas; a move, display change or capture flag does not.</summary>
     public bool SameLook(PerfOverlayConfig other) =>
         Layout == other.Layout && ValueColor == other.ValueColor && LabelColor == other.LabelColor
-        && Outline == other.Outline && Plate == other.Plate && PlateOpacity == other.PlateOpacity
-        && PlateColor == other.PlateColor && ThresholdColors == other.ThresholdColors && GraphSize == other.GraphSize
+        && Outline == other.Outline && PlateOpacity == other.PlateOpacity
+        && ThresholdColors == other.ThresholdColors && GraphSize == other.GraphSize
         && ScalePercent == other.ScalePercent && Items.AsSpan().SequenceEqual(other.Items);
 
     public static PerfOverlayConfig From(PerfOverlayState? s)
@@ -123,9 +125,7 @@ internal sealed record PerfOverlayConfig
             ValueColor = ParseColor(s.ValueColor) ?? DefaultValueColor,
             LabelColor = ParseColor(s.LabelColor) ?? DefaultLabelColor,
             Outline = s.Outline,
-            Plate = s.Plate,
             PlateOpacity = Math.Clamp(s.PlateOpacity, 0, 100),
-            PlateColor = ParseColor(s.PlateColor) ?? 0xFF000000,
             ThresholdColors = s.ThresholdColors,
             GraphSize = s.GraphSize switch
             {

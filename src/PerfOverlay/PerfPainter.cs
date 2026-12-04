@@ -78,10 +78,10 @@ internal sealed unsafe class PerfPainter
     {
         var w = layout.Width;
         var whole = new PerfRect(0, 0, w, layout.Height);
-        if (Config.Plate && Config.PlateOpacity > 0)
+        if (Config.Plate)
         {
             var radius = (int)Math.Round(6 * Atlas.Scale);
-            PerfRaster.FillRoundRect(_base, w, whole, radius, PerfRaster.WithOpacity(Config.PlateColor, Config.PlateOpacity));
+            PerfRaster.FillRoundRect(_base, w, whole, radius, PerfRaster.WithOpacity(PerfOverlayConfig.PlateColor, Config.PlateOpacity));
         }
         var r = layout.OutlineRadius;
         var trackColor = PerfRaster.WithOpacity(Config.LabelColor, 30);
