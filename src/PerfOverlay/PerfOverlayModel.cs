@@ -107,6 +107,8 @@ internal sealed record PerfOverlayConfig
     public bool ThresholdColors { get; init; } = true;
     public PerfGraphSize GraphSize { get; init; } = PerfGraphSize.Medium;
     public PerfItemConfig[] Items { get; init; } = Array.Empty<PerfItemConfig>();
+    /// <summary>Draws placeholders for items without a reading; never part of the compiled look.</summary>
+    public bool Editing { get; init; }
 
     public bool Equals(PerfOverlayConfig? other)
     {
@@ -117,7 +119,7 @@ internal sealed record PerfOverlayConfig
             && Layout == other.Layout && ValueColor == other.ValueColor && LabelColor == other.LabelColor
             && Outline == other.Outline && Plate == other.Plate && PlateOpacity == other.PlateOpacity
             && PlateColor == other.PlateColor && ThresholdColors == other.ThresholdColors && GraphSize == other.GraphSize
-            && Items.AsSpan().SequenceEqual(other.Items);
+            && Editing == other.Editing && Items.AsSpan().SequenceEqual(other.Items);
     }
 
     public override int GetHashCode()
@@ -181,6 +183,7 @@ internal sealed record PerfOverlayConfig
                 _ => PerfGraphSize.Medium,
             },
             Items = items.ToArray(),
+            Editing = s.Editing,
         };
     }
 
@@ -285,6 +288,9 @@ internal sealed class PerfItemRuntime
     /// <summary>One-second samples kept for a non-frame-time graph.</summary>
     public const int HistorySize = 60;
     public const int MaxCores = 64;
+    /// <summary>Tracks a placeholder cores item draws before any reading says how many there are.</summary>
+    public const int PlaceholderCores = 8;
+    public const string PlaceholderText = "--";
 
     private readonly char[] _text = new char[PerfFormat.MaxChars];
     private readonly float[] _history = new float[HistorySize];
@@ -299,6 +305,8 @@ internal sealed class PerfItemRuntime
     private long _clockMinute = -1;
 
     public bool Present { get; private set; }
+    /// <summary>Present only because the editing lease asked for a placeholder: no reading, drawn muted.</summary>
+    public bool IsPlaceholder { get; private set; }
     public PerfLevel Level { get; private set; }
     /// <summary>The bar's fill as a 0..1 fraction of its capacity.</summary>
     public float Fill { get; private set; }
@@ -323,7 +331,7 @@ internal sealed class PerfItemRuntime
     /// Takes this tick's reading. <paramref name="reading"/> is null when the service sent none; the clock needs none.
     /// Returns whether the item's presence or anything it draws changed.
     /// </summary>
-    public bool Apply(PerfItemConfig item, PerfReading? reading, PerfFeed? feed, DateTime now)
+    public bool Apply(PerfItemConfig item, PerfReading? reading, PerfFeed? feed, DateTime now, bool editing = false)
     {
         var metric = item.Metric;
         if (metric is null) return Set(false);
@@ -406,6 +414,22 @@ internal sealed class PerfItemRuntime
             changed = true;
         }
 
+        var placeholder = editing && !present;
+        if (placeholder)
+        {
+            present = true;
+            length = PlaceholderText.Length;
+            PlaceholderText.CopyTo(buffer);
+            level = PerfLevel.Ok;
+            if (metric.IsCores)
+            {
+                if (_coreCount != PlaceholderCores) changed = true;
+                Array.Clear(_cores, 0, PlaceholderCores);
+                _coreCount = PlaceholderCores;
+            }
+        }
+        if (placeholder != IsPlaceholder) changed = true;
+        IsPlaceholder = placeholder;
         if (!buffer[..length].SequenceEqual(_text.AsSpan(0, _textLength))) changed = true;
         buffer[..length].CopyTo(_text);
         _textLength = length;
@@ -438,6 +462,7 @@ internal sealed class PerfItemRuntime
         _frameCount = 0;
         _clockMinute = -1;
         Present = false;
+        IsPlaceholder = false;
         Changed = true;
     }
 }

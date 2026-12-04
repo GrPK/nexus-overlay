@@ -341,7 +341,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
         {
             var item = _config.Items[i];
             var rt = _items[i];
-            rt.Apply(item, feed.Find(item.Id), feed, now);
+            rt.Apply(item, feed.Find(item.Id), feed, now, _config.Editing);
             _present[i] = rt.Present;
             if (item.Metric is { } m && !m.IsClock && rt.Text.Length > m.Template.Length + (_widen[i] ? 1 : 0)) _widen[i] = true;
         }

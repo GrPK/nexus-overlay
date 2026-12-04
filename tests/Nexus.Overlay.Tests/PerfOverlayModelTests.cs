@@ -277,6 +277,57 @@ public class PerfOverlayModelTests
     }
 
     [Fact]
+    public void While_editing_an_item_without_a_reading_is_a_placeholder_and_real_values_take_the_normal_dirty_path()
+    {
+        var rt = new PerfItemRuntime();
+        var item = Item("gpu.fan");
+        Assert.True(rt.Apply(item, null, null, Now, editing: true));
+        Assert.True(rt.Present);
+        Assert.True(rt.IsPlaceholder);
+        Assert.Equal("--", rt.Text.ToString());
+        rt.MarkDrawn();
+        Assert.False(rt.Apply(item, null, null, Now, editing: true));
+        Assert.True(rt.Apply(item, new PerfReading { Id = "gpu.fan", V = 1400 }, null, Now, editing: true));
+        Assert.False(rt.IsPlaceholder);
+        Assert.Equal("1400", rt.Text.ToString());
+        rt.MarkDrawn();
+        Assert.True(rt.Apply(item, null, null, Now, editing: true));
+        Assert.True(rt.IsPlaceholder);
+    }
+
+    [Fact]
+    public void Outside_editing_a_missing_reading_stays_absent()
+    {
+        var rt = new PerfItemRuntime();
+        rt.Apply(Item("gpu.fan"), null, null, Now, editing: false);
+        Assert.False(rt.Present);
+        Assert.False(rt.IsPlaceholder);
+    }
+
+    [Fact]
+    public void Placeholder_bars_are_empty_and_placeholder_cores_hold_a_fixed_count()
+    {
+        var bar = new PerfItemRuntime();
+        bar.Apply(Item("gpu.load", PerfShow.Bar), null, null, Now, editing: true);
+        Assert.Equal(0f, bar.Fill);
+        var cores = new PerfItemRuntime();
+        cores.Apply(Item("cpu.cores", PerfShow.Bar), null, null, Now, editing: true);
+        Assert.Equal(PerfItemRuntime.PlaceholderCores, cores.CoreCount);
+        Assert.True(cores.Cores.ToArray().All(c => c == 0));
+    }
+
+    [Fact]
+    public void The_editing_flag_parses_changes_equality_but_not_the_compiled_look()
+    {
+        var on = JsonSerializer.Deserialize("""{"perfOverlay":{"enabled":true,"editing":true,"items":[{"id":"fps","show":"number"}]}}""", ApiJson.Default.OverlayState)!;
+        var editing = PerfOverlayConfig.From(on.PerfOverlay);
+        Assert.True(editing.Editing);
+        var plain = editing with { Editing = false };
+        Assert.NotEqual(editing, plain);
+        Assert.True(editing.SameLook(plain));
+    }
+
+    [Fact]
     public void An_unknown_metric_is_never_present()
     {
         var rt = new PerfItemRuntime();

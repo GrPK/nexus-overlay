@@ -52,13 +52,43 @@ foreach (var scalePercent in new[] { 100, 150 })
     foreach (var (bgName, bg) in new[] { ("gray", 0x808080u), ("white", 0xFFFFFFu) })
         WritePng(Path.Combine(outDir, $"{layoutName}-{size}-{scalePercent}-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));
 }
+// Editing case: the Customize modal is open and nothing has a reading (no game, no sensors), so every item is a placeholder.
+foreach (var scalePercent in new[] { 100, 150 })
+{
+    var tiles = new List<(string Name, uint[] Pixels, int W, int H)>();
+    foreach (var name in new[] { "standard", "detailed" })
+    foreach (var layoutName in new[] { "stacked", "strip" })
+    {
+        var preset = presets.Single(p => p.Name == name);
+        var state = new PerfOverlayState
+        {
+            Enabled = true,
+            Editing = true,
+            Layout = layoutName,
+            Plate = preset.Plate,
+            PlateOpacity = preset.Opacity,
+            GraphSize = "medium",
+            ScalePercent = scalePercent,
+            Items = preset.Items.Select(spec =>
+            {
+                var parts = spec.Split(':');
+                return new PerfItemState { Id = parts[0], Show = parts.Length > 1 ? parts[1] : DefaultMode(parts[0]) };
+            }).ToList(),
+        };
+        var (pixels, w, h) = Render(PerfOverlayConfig.From(state), scalePercent / 100.0, _ => new PerfFeed());
+        tiles.Add((name + "-" + layoutName, pixels, w, h));
+    }
+    foreach (var (bgName, bg) in new[] { ("gray", 0x808080u), ("white", 0xFFFFFFu) })
+        WritePng(Path.Combine(outDir, $"editing-medium-{scalePercent}-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));
+}
 Console.WriteLine("done");
 return 0;
 
 static string DefaultMode(string id) => id == "frametime" ? "graph" : "number";
 
-static (uint[] Pixels, int W, int H) Render(PerfOverlayConfig config, double scale)
+static (uint[] Pixels, int W, int H) Render(PerfOverlayConfig config, double scale, Func<int, PerfFeed>? feeds = null)
 {
+    feeds ??= Feed;
     using var atlas = new PerfGlyphAtlas(scale, config.Outline);
     atlas.Prewarm();
     var items = new PerfItemRuntime[config.Items.Length];
@@ -69,11 +99,11 @@ static (uint[] Pixels, int W, int H) Render(PerfOverlayConfig config, double sca
     var now = new DateTime(2026, 1, 1, 14, 38, 0);
     for (var tick = 0; tick < 4; tick++)
     {
-        var feed = Feed(tick);
+        var feed = feeds(tick);
         for (var i = 0; i < items.Length; i++)
         {
             var item = config.Items[i];
-            items[i].Apply(item, feed.Find(item.Id), feed, now);
+            items[i].Apply(item, feed.Find(item.Id), feed, now, config.Editing);
             present[i] = items[i].Present;
             if (item.Metric is { IsCores: true }) cores = items[i].CoreCount;
         }

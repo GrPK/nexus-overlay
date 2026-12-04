@@ -192,6 +192,8 @@ internal sealed class PerfOverlayState
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
     public List<PerfItemState>? Items { get; set; }
+    /// <summary>The Customize modal is open: items without a reading draw placeholders.</summary>
+    public bool Editing { get; set; }
 }
 
 /// <summary>One configured metric: a catalog id and how it is drawn.</summary>

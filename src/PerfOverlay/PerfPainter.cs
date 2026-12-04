@@ -111,7 +111,7 @@ internal sealed unsafe class PerfPainter
         var w = layout.Width;
         var clip = slot.Ink;
         var baseColor = slot.Item.Color ?? Config.ValueColor;
-        var color = PerfRaster.LevelColor(rt.Level, baseColor, Config.ThresholdColors);
+        var color = rt.IsPlaceholder ? PerfRaster.WithOpacity(Config.LabelColor, 80) : PerfRaster.LevelColor(rt.Level, baseColor, Config.ThresholdColors);
         if (slot.HasText && rt.Text.Length > 0)
         {
             var text = rt.Text;
