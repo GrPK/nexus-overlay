@@ -417,14 +417,6 @@ internal sealed class PerfItemRuntime
         return changed;
     }
 
-    private bool Set(bool present)
-    {
-        var changed = present != Present;
-        Present = present;
-        if (changed) Changed = true;
-        return changed;
-    }
-
     /// <summary>Forgets history and drawn state, for a config change.</summary>
     public void Reset()
     {
