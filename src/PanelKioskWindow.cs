@@ -51,26 +51,28 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     // owner's watchdog recreates.
     private const string PaintProbeScript =
         "(function(){try{return performance.getEntriesByType('paint').length>0}catch(e){return false}})()";
-    // A first paint says the compositor ran, not that the entry stylesheet
-    // applied. One diagnostic line per load, a few seconds after navigation
-    // completes, names what the document actually holds: the stylesheet links,
-    // their rule counts, and the resource timing of every stylesheet. It only
-    // reports; it never reloads or clears a cache.
+    // A first paint does not prove the stylesheet applied.
     private const uint StyleCheckDelayMs = 3_000;
+    private const int StyleLineMaxChars = 2_000;
     private static readonly string StyleProbeScript =
-        "(function(){try{var L=[].slice.call(document.querySelectorAll('link[rel=stylesheet]')),a=0,n=0,P=[];"
-        + "L.forEach(function(l){var p='',r=-1;try{p=new URL(l.href).pathname}catch(e){}"
+        "(function(){try{var N=12,O=location.origin+'/';"
+        + "function pth(u){try{var x=new URL(u);return (x.protocol==='http:'||x.protocol==='https:')?x.pathname:x.protocol}catch(e){return '?'}}"
+        + "var L=[].slice.call(document.querySelectorAll('link[rel=stylesheet]')),a=0,n=0,P=[];"
+        + "L.forEach(function(l){var p=pth(l.href),r=-1;"
         + "try{r=l.sheet?l.sheet.cssRules.length:-1}catch(e){r=-2}"
         + "if(p.indexOf('/assets/')===0){a++;if(r>0)n+=r}"
-        + "P.push(p+'|sheet='+(l.sheet?1:0)+'|rules='+r)});"
-        + "var C=performance.getEntriesByType('resource').filter(function(e){return /\\.css(\\?|$)/.test(e.name)}).map(function(e){"
-        + "var p='';try{p=new URL(e.name).pathname}catch(x){}"
-        + "return p+'|xfer='+e.transferSize+'|enc='+e.encodedBodySize+'|dec='+e.decodedBodySize"
+        + "if(P.length<N)P.push(p+'|sheet='+(l.sheet?1:0)+'|rules='+r)});"
+        + "var R=performance.getEntriesByType('resource');"
+        + "var CA=R.filter(function(e){return /\\.css(\\?|$)/.test(e.name)});"
+        + "var C=CA.slice(0,N).map(function(e){"
+        + "return pth(e.name)+'|xfer='+e.transferSize+'|enc='+e.encodedBodySize+'|dec='+e.decodedBodySize"
         + "+'|status='+(e.responseStatus===undefined?'na':e.responseStatus)+'|ms='+Math.round(e.duration)});"
-        + "var bad=performance.getEntriesByType('resource').filter(function(e){return e.responseStatus===0||e.responseStatus>=400}).length;"
+        + "var bad=0,na=false;R.forEach(function(e){if(e.name.indexOf(O)!==0)return;"
+        + "if(e.responseStatus===undefined){na=true;return}"
+        + "if(e.responseStatus===0||e.responseStatus>=400)bad++});"
         + "var f='';try{f=getComputedStyle(document.body).fontFamily.replace(/\\s+/g,' ')}catch(e){}"
         + "return 'ready='+document.readyState+' appLinks='+a+' appRules='+n+' sheets='+document.styleSheets.length"
-        + "+' badRes='+bad+' font='+f+' links=['+P.join(';')+'] css=['+C.join(';')+']'"
+        + "+' badRes='+(na?'na':bad)+' font='+f+' links='+L.length+'['+P.join(';')+'] css='+CA.length+'['+C.join(';')+']'"
         + "}catch(e){return 'probe-err '+e.message}})()";
     // COREWEBVIEW2_COLOR passed as a raw uint: the LOW byte is alpha (see
     // DashboardWindow.DefaultBgTransparent). Opaque black covers only the gap
@@ -1006,7 +1008,8 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         {
             _styleScriptHandler = WebView2Callbacks.CreateExecuteScriptCompletedHandler(&OnStyleScriptCompletedStatic);
         }
-        Wv2.Wv2_ExecuteScript(_coreWebView2, StyleProbeScript, _styleScriptHandler);
+        var hr = Wv2.Wv2_ExecuteScript(_coreWebView2, StyleProbeScript, _styleScriptHandler);
+        if (WebView2Native.Failed(hr)) Log.Warn($"panel-kiosk style-check script refused hr=0x{hr:X8}");
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
@@ -1029,6 +1032,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
                     ? doc.RootElement.GetString() ?? ""
                     : json;
             }
+            if (line.Length > StyleLineMaxChars) line = line[..StyleLineMaxChars] + "...";
             Log.Info($"panel-kiosk style-check {owner.AgeMs} ms after create {line}");
         }
         catch (Exception ex) { Log.Error($"panel-kiosk style-check: {ex.Message}"); }
