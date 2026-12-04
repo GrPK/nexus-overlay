@@ -29,6 +29,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     private static readonly UIntPtr TIMER_PAINT_POLL = new(11);
     private static readonly UIntPtr TIMER_NAV_RETRY = new(12);
     private static readonly UIntPtr TIMER_LEASE = new(13);
+    private static readonly UIntPtr TIMER_STYLE_CHECK = new(17);
     private const uint LeaseCheckIntervalMs = 1_000;
     private const int WebErrorOperationCanceled = 14;
     // Watchdog policy shared by both kiosk owners (Program's Y70 branch and
@@ -50,6 +51,27 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     // owner's watchdog recreates.
     private const string PaintProbeScript =
         "(function(){try{return performance.getEntriesByType('paint').length>0}catch(e){return false}})()";
+    // A first paint says the compositor ran, not that the entry stylesheet
+    // applied. One diagnostic line per load, a few seconds after navigation
+    // completes, names what the document actually holds: the stylesheet links,
+    // their rule counts, and the resource timing of every stylesheet. It only
+    // reports; it never reloads or clears a cache.
+    private const uint StyleCheckDelayMs = 3_000;
+    private static readonly string StyleProbeScript =
+        "(function(){try{var L=[].slice.call(document.querySelectorAll('link[rel=stylesheet]')),a=0,n=0,P=[];"
+        + "L.forEach(function(l){var p='',r=-1;try{p=new URL(l.href).pathname}catch(e){}"
+        + "try{r=l.sheet?l.sheet.cssRules.length:-1}catch(e){r=-2}"
+        + "if(p.indexOf('/assets/')===0){a++;if(r>0)n+=r}"
+        + "P.push(p+'|sheet='+(l.sheet?1:0)+'|rules='+r)});"
+        + "var C=performance.getEntriesByType('resource').filter(function(e){return /\\.css(\\?|$)/.test(e.name)}).map(function(e){"
+        + "var p='';try{p=new URL(e.name).pathname}catch(x){}"
+        + "return p+'|xfer='+e.transferSize+'|enc='+e.encodedBodySize+'|dec='+e.decodedBodySize"
+        + "+'|status='+(e.responseStatus===undefined?'na':e.responseStatus)+'|ms='+Math.round(e.duration)});"
+        + "var bad=performance.getEntriesByType('resource').filter(function(e){return e.responseStatus===0||e.responseStatus>=400}).length;"
+        + "var f='';try{f=getComputedStyle(document.body).fontFamily.replace(/\\s+/g,' ')}catch(e){}"
+        + "return 'ready='+document.readyState+' appLinks='+a+' appRules='+n+' sheets='+document.styleSheets.length"
+        + "+' badRes='+bad+' font='+f+' links=['+P.join(';')+'] css=['+C.join(';')+']'"
+        + "}catch(e){return 'probe-err '+e.message}})()";
     // COREWEBVIEW2_COLOR passed as a raw uint: the LOW byte is alpha (see
     // DashboardWindow.DefaultBgTransparent). Opaque black covers only the gap
     // between WebView2 attach and first paint; the SPA paints every visible
@@ -148,6 +170,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     private IntPtr _navStartingHandler;
     private IntPtr _navCompletedHandler;
     private IntPtr _execScriptHandler;
+    private IntPtr _styleScriptHandler;
     private IntPtr _newWindowHandler;
     private IntPtr _permissionHandler;
     private IntPtr _processFailedHandler;
@@ -709,6 +732,12 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
                     ProbePaint();
                     return IntPtr.Zero;
                 }
+                if (wParam == (IntPtr)(long)TIMER_STYLE_CHECK.ToUInt64())
+                {
+                    Native.KillTimer(hwnd, TIMER_STYLE_CHECK);
+                    RunStyleCheck();
+                    return IntPtr.Zero;
+                }
                 if (wParam == (IntPtr)(long)TIMER_LEASE.ToUInt64())
                 {
                     CheckLease();
@@ -893,6 +922,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         {
             owner._navRetries = 0;
             owner.StartPaintConfirmationPoll();
+            owner.ScheduleStyleCheck();
         }
         else if (status != WebErrorOperationCanceled && !owner._disposed && owner.Hwnd != IntPtr.Zero)
         {
@@ -960,6 +990,48 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
             Native.KillTimer(owner.Hwnd, TIMER_PAINT_POLL);
             Log.Info($"panel-kiosk first paint confirmed {owner.AgeMs} ms after create");
         }
+        return WebView2Native.S_OK;
+    }
+
+    private void ScheduleStyleCheck()
+    {
+        if (_disposed || Hwnd == IntPtr.Zero) return;
+        Native.SetTimer(Hwnd, TIMER_STYLE_CHECK, StyleCheckDelayMs, IntPtr.Zero);
+    }
+
+    private void RunStyleCheck()
+    {
+        if (_disposed || _coreWebView2 == IntPtr.Zero) return;
+        if (_styleScriptHandler == IntPtr.Zero)
+        {
+            _styleScriptHandler = WebView2Callbacks.CreateExecuteScriptCompletedHandler(&OnStyleScriptCompletedStatic);
+        }
+        Wv2.Wv2_ExecuteScript(_coreWebView2, StyleProbeScript, _styleScriptHandler);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static int OnStyleScriptCompletedStatic(IntPtr self, int errorCode, IntPtr resultJsonPtr)
+    {
+        var owner = FindByStyleScriptHandler(self);
+        if (owner is null || owner._disposed) return WebView2Native.S_OK;
+        try
+        {
+            if (WebView2Native.Failed(errorCode) || resultJsonPtr == IntPtr.Zero)
+            {
+                Log.Warn($"panel-kiosk style-check script failed hr=0x{errorCode:X8}");
+                return WebView2Native.S_OK;
+            }
+            var json = Marshal.PtrToStringUni(resultJsonPtr) ?? "";
+            string line;
+            using (var doc = System.Text.Json.JsonDocument.Parse(json))
+            {
+                line = doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? doc.RootElement.GetString() ?? ""
+                    : json;
+            }
+            Log.Info($"panel-kiosk style-check {owner.AgeMs} ms after create {line}");
+        }
+        catch (Exception ex) { Log.Error($"panel-kiosk style-check: {ex.Message}"); }
         return WebView2Native.S_OK;
     }
 
@@ -1051,6 +1123,8 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     { foreach (var kv in _instances) if (kv.Value._navCompletedHandler == h) return kv.Value; return null; }
     private static PanelKioskWindow? FindByExecScriptHandler(IntPtr h)
     { foreach (var kv in _instances) if (kv.Value._execScriptHandler == h) return kv.Value; return null; }
+    private static PanelKioskWindow? FindByStyleScriptHandler(IntPtr h)
+    { foreach (var kv in _instances) if (kv.Value._styleScriptHandler == h) return kv.Value; return null; }
     private static PanelKioskWindow? FindByNewWindowHandler(IntPtr h)
     { foreach (var kv in _instances) if (kv.Value._newWindowHandler == h) return kv.Value; return null; }
     private static PanelKioskWindow? FindByProcessFailedHandler(IntPtr h)
@@ -1105,6 +1179,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
             if (_navStartingHandler != IntPtr.Zero) { Wv2.Release(_navStartingHandler); _navStartingHandler = IntPtr.Zero; }
             if (_navCompletedHandler != IntPtr.Zero) { Wv2.Release(_navCompletedHandler); _navCompletedHandler = IntPtr.Zero; }
             if (_execScriptHandler != IntPtr.Zero) { Wv2.Release(_execScriptHandler); _execScriptHandler = IntPtr.Zero; }
+            if (_styleScriptHandler != IntPtr.Zero) { Wv2.Release(_styleScriptHandler); _styleScriptHandler = IntPtr.Zero; }
             if (_newWindowHandler != IntPtr.Zero) { Wv2.Release(_newWindowHandler); _newWindowHandler = IntPtr.Zero; }
             if (_permissionHandler != IntPtr.Zero) { Wv2.Release(_permissionHandler); _permissionHandler = IntPtr.Zero; }
             if (_processFailedHandler != IntPtr.Zero) { Wv2.Release(_processFailedHandler); _processFailedHandler = IntPtr.Zero; }
