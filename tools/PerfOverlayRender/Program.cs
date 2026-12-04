@@ -11,7 +11,7 @@ var presets = new (string Name, string Layout, string[] Items, bool Plate, int O
 {
     ("fps", "stacked", new[] { "fps" }, false, 60, ""),
     ("frames", "stacked", new[] { "fps", "fps.low1", "fps.avg", "frametime:graph" }, false, 60, ""),
-    ("strip", "strip", new[] { "fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram" }, true, 60, ""),
+    ("strip", "strip", new[] { "fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram@VRAM" }, true, 60, ""),
     ("standard", "stacked", new[] { "gpu.temp", "gpu.load", "gpu.clock", "gpu.power", "cpu.temp", "cpu.load", "cpu.clock", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime:graph" }, false, 60, ""),
     ("detailed", "stacked", new[]
     {
@@ -36,12 +36,7 @@ foreach (var scalePercent in new[] { 100, 150 })
             PlateOpacity = preset.Opacity,
             GraphSize = size,
             ScalePercent = scalePercent,
-            Items = preset.Items.Select(spec =>
-            {
-                var parts = spec.Split(':');
-                var metric = PerfMetrics.Find(parts[0]);
-                return new PerfItemState { Id = parts[0], Show = parts.Length > 1 ? parts[1] : DefaultMode(parts[0]) };
-            }).ToList(),
+            Items = preset.Items.Select(Item).ToList(),
         };
         var (pixels, w, h) = Render(PerfOverlayConfig.From(state), scalePercent / 100.0);
         tiles.Add((preset.Name, pixels, w, h));
@@ -69,11 +64,7 @@ foreach (var scalePercent in new[] { 100, 150 })
             PlateOpacity = preset.Opacity,
             GraphSize = "medium",
             ScalePercent = scalePercent,
-            Items = preset.Items.Select(spec =>
-            {
-                var parts = spec.Split(':');
-                return new PerfItemState { Id = parts[0], Show = parts.Length > 1 ? parts[1] : DefaultMode(parts[0]) };
-            }).ToList(),
+            Items = preset.Items.Select(Item).ToList(),
         };
         var (pixels, w, h) = Render(PerfOverlayConfig.From(state), scalePercent / 100.0, _ => new PerfFeed());
         tiles.Add((name + "-" + layoutName, pixels, w, h));
@@ -81,10 +72,64 @@ foreach (var scalePercent in new[] { 100, 150 })
     foreach (var (bgName, bg) in new[] { ("gray", 0x808080u), ("white", 0xFFFFFFu) })
         WritePng(Path.Combine(outDir, $"editing-medium-{scalePercent}-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));
 }
+// Custom sensor lines: a label of its own, units and tags from the sensor type, a label at the cap, and sources without a reading.
+foreach (var scalePercent in new[] { 100, 150 })
+foreach (var editing in new[] { false, true })
+{
+    var tiles = new List<(string Name, uint[] Pixels, int W, int H)>();
+    foreach (var layoutName in new[] { "stacked", "strip" })
+    {
+        var state = new PerfOverlayState
+        {
+            Enabled = true,
+            Editing = editing,
+            Layout = layoutName,
+            Plate = true,
+            PlateOpacity = 60,
+            GraphSize = "medium",
+            ScalePercent = scalePercent,
+            Items = new List<PerfItemState>
+            {
+                Item("gpu.temp@GPU"),
+                Item("gpu.load@GPU"),
+                new PerfItemState { Id = "pump", Label = "PUMP", Show = "number", Unit = "RPM", SubLabel = "FAN", Format = "whole", Template = "9999" },
+                new PerfItemState { Id = "liq", Label = "PUMP", Show = "number", Unit = "°C", SubLabel = "TEMP", Format = "whole", Template = "100" },
+                new PerfItemState { Id = "pumpload", Label = "PUMP", Show = "bar", Unit = "%", SubLabel = "CTRL", Format = "percent", Template = "100" },
+                new PerfItemState { Id = "vcore", Label = "WWWWWW", Show = "number", Unit = "V", SubLabel = "VOLT", Format = "hundredths", Template = "9.99" },
+                new PerfItemState { Id = "flow", Label = "WWWWWW", Show = "graph", Unit = "L/h", SubLabel = "FLOW", Format = "tenths", Template = "99.9" },
+                new PerfItemState { Id = "missing", Label = "CASE", Show = "number", Unit = "°C", SubLabel = "TEMP", Format = "whole", Template = "100" },
+                new PerfItemState { Id = "missingbar", Label = "CASE", Show = "bar", Unit = "%", SubLabel = "LOAD", Format = "percent", Template = "100" },
+            },
+        };
+        var (pixels, w, h) = Render(PerfOverlayConfig.From(state), scalePercent / 100.0, SensorFeed);
+        tiles.Add(("sensor-" + layoutName, pixels, w, h));
+    }
+    foreach (var (bgName, bg) in new[] { ("gray", 0x808080u), ("white", 0xFFFFFFu) })
+        WritePng(Path.Combine(outDir, $"custom-{(editing ? "editing" : "shown")}-{scalePercent}-{bgName}.png"), Sheet(tiles, bg), SheetW(tiles), SheetH(tiles));
+}
 Console.WriteLine("done");
 return 0;
 
 static string DefaultMode(string id) => id == "frametime" ? "graph" : "number";
+
+// "id", "id:mode" or either with "@label".
+static PerfItemState Item(string spec)
+{
+    string? label = null;
+    var at = spec.IndexOf('@');
+    if (at >= 0)
+    {
+        label = spec[(at + 1)..];
+        spec = spec[..at];
+    }
+    var parts = spec.Split(':');
+    var d = DisplayTable.Display[parts[0]];
+    return new PerfItemState
+    {
+        Id = parts[0], Metric = parts[0], Label = label ?? d.Label, Show = parts.Length > 1 ? parts[1] : DefaultMode(parts[0]),
+        Unit = d.Unit, Template = d.Template, Format = d.Format, SubLabel = d.Sub, Prefix = d.Prefix,
+    };
+}
 
 static (uint[] Pixels, int W, int H) Render(PerfOverlayConfig config, double scale, Func<int, PerfFeed>? feeds = null)
 {
@@ -116,6 +161,17 @@ static (uint[] Pixels, int W, int H) Render(PerfOverlayConfig config, double sca
         fixed (uint* p = buffer) painter.Render(layout, p, full: true);
     }
     return (buffer, layout.Width, layout.Height);
+}
+
+static PerfFeed SensorFeed(int tick)
+{
+    var feed = Feed(tick);
+    feed.Items.Add(new PerfReading { Id = "pump", V = 1850 });
+    feed.Items.Add(new PerfReading { Id = "liq", V = 31 });
+    feed.Items.Add(new PerfReading { Id = "pumpload", V = 64 });
+    feed.Items.Add(new PerfReading { Id = "vcore", V = 1.256 });
+    feed.Items.Add(new PerfReading { Id = "flow", V = 24.5 + tick * 3 });
+    return feed;
 }
 
 static PerfFeed Feed(int tick)
@@ -247,4 +303,31 @@ static uint Crc32(byte[] data)
         for (var k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
     }
     return ~c;
+}
+
+internal static class DisplayTable
+{
+    // What the service tells the overlay about each built-in metric (mirrors the service catalog): unit, template, format, tags, default label.
+    public static readonly Dictionary<string, (string Unit, string Template, string Format, string Sub, string Prefix, string Label)> Display = new()
+    {
+        ["fps"] = ("", "999", "whole", "", "", "FPS"),
+        ["fps.low1"] = ("1%", "999", "whole", "", "", "FPS"),
+        ["fps.avg"] = ("AVG", "999", "whole", "", "", "FPS"),
+        ["frametime"] = ("ms", "99.9", "tenths", "FRAME", "", "FPS"),
+        ["gpu.load"] = ("%", "100", "percent", "LOAD", "", "GPU"),
+        ["gpu.temp"] = ("°C", "100", "whole", "TEMP", "", "GPU"),
+        ["gpu.hotspot"] = ("°C", "100", "whole", "", "HOT", "GPU"),
+        ["gpu.memtemp"] = ("°C", "100", "whole", "", "MEM", "GPU"),
+        ["gpu.clock"] = ("MHz", "9999", "whole", "", "", "GPU"),
+        ["gpu.power"] = ("W", "99.9", "tenths", "PWR", "", "GPU"),
+        ["gpu.vram"] = ("MB", "99999", "whole", "VRAM", "", "GPU"),
+        ["gpu.fan"] = ("RPM", "9999", "whole", "", "", "GPU"),
+        ["cpu.load"] = ("%", "100", "percent", "LOAD", "", "CPU"),
+        ["cpu.temp"] = ("°C", "100", "whole", "TEMP", "", "CPU"),
+        ["cpu.clock"] = ("MHz", "9999", "whole", "", "", "CPU"),
+        ["cpu.power"] = ("W", "99.9", "tenths", "PWR", "", "CPU"),
+        ["cpu.cores"] = ("", "", "percent", "CORES", "", "CPU"),
+        ["ram.used"] = ("MB", "99999", "whole", "USED", "", "RAM"),
+        ["system.time"] = ("", "00:00", "time", "", "", ""),
+    };
 }

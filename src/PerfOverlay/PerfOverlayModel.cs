@@ -11,75 +11,25 @@ internal enum PerfShow { Number, Bar, Graph }
 
 internal enum PerfGraphSize { Small, Medium, Large }
 
-internal enum PerfGroup { Fps, Gpu, Cpu, Memory, System }
-
 internal enum PerfLevel { Ok, Warn, Critical }
 
 /// <summary>How a metric's reading becomes text; every format writes at most <see cref="PerfFormat.MaxChars"/> characters.</summary>
-internal enum PerfValueFormat { Whole, Percent, Tenths, Time }
+internal enum PerfValueFormat { Whole, Percent, Tenths, Hundredths, Time }
 
-/// <summary>What the overlay knows about one catalog metric: where it groups, its unit, and the widest text its column reserves.</summary>
-internal sealed record PerfMetricInfo(string Id, PerfGroup Group, string ColumnKey, string Unit, string Template, PerfValueFormat Format, string SubLabel = "", string Prefix = "")
-{
-    public bool IsFrametime => Id == PerfMetrics.FrametimeId;
-    public bool IsCores => Id == PerfMetrics.CoresId;
-    public bool IsClock => Id == PerfMetrics.TimeId;
-}
-
-/// <summary>The metrics the overlay can draw, keyed by the service's catalog ids. An id it does not know (a newer service) is skipped.</summary>
-internal static class PerfMetrics
+/// <summary>How one item reads and draws, as the service describes it: line label, unit, the widest text its column reserves, and the tags a bar or graph line carries.</summary>
+internal sealed record PerfMetricInfo(string Id, string Label, string Unit, string Template, PerfValueFormat Format, string SubLabel = "", string Prefix = "")
 {
     public const string FrametimeId = "frametime";
     public const string CoresId = "cpu.cores";
     public const string TimeId = "system.time";
 
-    private static readonly PerfMetricInfo[] All =
-    {
-        new("fps", PerfGroup.Fps, "fps", "", "999", PerfValueFormat.Whole),
-        new("fps.low1", PerfGroup.Fps, "low1", "1%", "999", PerfValueFormat.Whole),
-        new("fps.avg", PerfGroup.Fps, "avg", "AVG", "999", PerfValueFormat.Whole),
-        new(FrametimeId, PerfGroup.Fps, "frametime", "ms", "99.9", PerfValueFormat.Tenths, "FRAME"),
-        new("gpu.load", PerfGroup.Gpu, "load", "%", "100", PerfValueFormat.Percent, "LOAD"),
-        new("gpu.temp", PerfGroup.Gpu, "temp", "°C", "100", PerfValueFormat.Whole, "TEMP"),
-        new("gpu.hotspot", PerfGroup.Gpu, "hotspot", "°C", "100", PerfValueFormat.Whole, "", "HOT"),
-        new("gpu.memtemp", PerfGroup.Gpu, "memtemp", "°C", "100", PerfValueFormat.Whole, "", "MEM"),
-        new("gpu.clock", PerfGroup.Gpu, "clock", "MHz", "9999", PerfValueFormat.Whole),
-        new("gpu.power", PerfGroup.Gpu, "power", "W", "99.9", PerfValueFormat.Tenths, "PWR"),
-        new("gpu.vram", PerfGroup.Gpu, "vram", "MB", "99999", PerfValueFormat.Whole, "VRAM"),
-        new("gpu.fan", PerfGroup.Gpu, "fan", "RPM", "9999", PerfValueFormat.Whole),
-        new("cpu.load", PerfGroup.Cpu, "load", "%", "100", PerfValueFormat.Percent, "LOAD"),
-        new("cpu.temp", PerfGroup.Cpu, "temp", "°C", "100", PerfValueFormat.Whole, "TEMP"),
-        new("cpu.clock", PerfGroup.Cpu, "clock", "MHz", "9999", PerfValueFormat.Whole),
-        new("cpu.power", PerfGroup.Cpu, "power", "W", "99.9", PerfValueFormat.Tenths, "PWR"),
-        new(CoresId, PerfGroup.Cpu, "cores", "", "", PerfValueFormat.Percent, "CORES"),
-        new("ram.used", PerfGroup.Memory, "used", "MB", "99999", PerfValueFormat.Whole, "USED"),
-        new(TimeId, PerfGroup.System, "time", "", "00:00", PerfValueFormat.Time),
-    };
-
-    private static readonly Dictionary<string, PerfMetricInfo> ById = Index();
-
-    private static Dictionary<string, PerfMetricInfo> Index()
-    {
-        var map = new Dictionary<string, PerfMetricInfo>(StringComparer.Ordinal);
-        foreach (var m in All) map[m.Id] = m;
-        return map;
-    }
-
-    public static PerfMetricInfo? Find(string? id) => id is not null && ById.TryGetValue(id, out var m) ? m : null;
-
-    /// <summary>The label a group's first line carries.</summary>
-    public static string GroupLabel(PerfGroup group) => group switch
-    {
-        PerfGroup.Fps => "FPS",
-        PerfGroup.Gpu => "GPU",
-        PerfGroup.Cpu => "CPU",
-        PerfGroup.Memory => "RAM",
-        _ => "",
-    };
+    public bool IsFrametime => Id == FrametimeId;
+    public bool IsCores => Id == CoresId;
+    public bool IsClock => Id == TimeId;
 }
 
-/// <summary>One configured item: its metric (null when the id is unknown), how it is drawn, and its own color if it has one.</summary>
-internal sealed record PerfItemConfig(string Id, PerfMetricInfo? Metric, PerfShow Show, uint? Color);
+/// <summary>One configured item: its row id, how it reads and draws, the mode, and its own color if it has one.</summary>
+internal sealed record PerfItemConfig(string Id, PerfMetricInfo Metric, PerfShow Show, uint? Color);
 
 /// <summary>The perfOverlay block of /overlay/state, normalized. Compared by value so an unchanged poll never recompiles the layout.</summary>
 internal sealed record PerfOverlayConfig
@@ -149,7 +99,8 @@ internal sealed record PerfOverlayConfig
         foreach (var item in s.Items ?? new List<PerfItemState>())
         {
             if (item is null || !seen.Add(item.Id ?? "")) continue;
-            items.Add(new PerfItemConfig(item.Id ?? "", PerfMetrics.Find(item.Id), ParseShow(item.Show), ParseColor(item.Color)));
+            var info = new PerfMetricInfo(item.Metric ?? "", item.Label ?? "", item.Unit ?? "", item.Template ?? "9999", ParseFormat(item.Format), item.SubLabel ?? "", item.Prefix ?? "");
+            items.Add(new PerfItemConfig(item.Id ?? "", info, ParseShow(item.Show), ParseColor(item.Color)));
         }
         return new PerfOverlayConfig
         {
@@ -187,6 +138,15 @@ internal sealed record PerfOverlayConfig
         };
     }
 
+    private static PerfValueFormat ParseFormat(string? format) => format switch
+    {
+        "percent" => PerfValueFormat.Percent,
+        "tenths" => PerfValueFormat.Tenths,
+        "hundredths" => PerfValueFormat.Hundredths,
+        "time" => PerfValueFormat.Time,
+        _ => PerfValueFormat.Whole,
+    };
+
     private static PerfShow ParseShow(string? show) => show switch
     {
         "bar" => PerfShow.Bar,
@@ -214,6 +174,7 @@ internal static class PerfFormat
     {
         PerfValueFormat.Percent => Whole(Math.Clamp(double.IsFinite(value) ? value : 0, 0, 100), dest),
         PerfValueFormat.Tenths => Tenths(value, dest),
+        PerfValueFormat.Hundredths => Hundredths(value, dest),
         _ => Whole(value, dest),
     };
 
@@ -257,6 +218,21 @@ internal static class PerfFormat
             if (n > 0) return n;
         }
         return FixedTime(local, dest);
+    }
+
+    /// <summary>Two decimals below 10, one below 100, whole numbers beyond (voltages and small rates).</summary>
+    public static int Hundredths(double value, Span<char> dest)
+    {
+        if (!double.IsFinite(value)) return 0;
+        var x = Math.Max(0, Math.Min(value, 99_999_999));
+        var hundredths = (long)Math.Round(x * 100, MidpointRounding.AwayFromZero);
+        if (hundredths >= 1000) return Tenths(x, dest);
+        if (dest.Length < 4) return 0;
+        dest[0] = (char)('0' + hundredths / 100);
+        dest[1] = '.';
+        dest[2] = (char)('0' + hundredths / 10 % 10);
+        dest[3] = (char)('0' + hundredths % 10);
+        return 4;
     }
 
     /// <summary>"HH:mm".</summary>
@@ -334,7 +310,6 @@ internal sealed class PerfItemRuntime
     public bool Apply(PerfItemConfig item, PerfReading? reading, PerfFeed? feed, DateTime now, bool editing = false)
     {
         var metric = item.Metric;
-        if (metric is null) return Set(false);
         Span<char> buffer = stackalloc char[PerfFormat.MaxChars];
         var changed = false;
         var length = 0;

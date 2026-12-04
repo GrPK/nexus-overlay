@@ -92,7 +92,7 @@ internal static class PerfOverlayLayout
 
     private sealed class Line
     {
-        public PerfGroup Group;
+        public string Label = "";
         public bool Numbers;
         public bool Labeled;
         public readonly List<Entry> Entries = new();
@@ -118,7 +118,7 @@ internal static class PerfOverlayLayout
         for (var i = 0; i < c.Items.Length; i++)
         {
             var cfg = c.Items[i];
-            if (cfg.Metric is null || i >= present.Length || !present[i]) continue;
+            if (i >= present.Length || !present[i]) continue;
             var wide = i < widen.Length && widen[i];
             entries.Add(new Entry { Item = i, Config = cfg, Metric = cfg.Metric, Widen = wide, Template = TemplateFor(cfg.Metric, wide, measure) });
         }
@@ -194,7 +194,7 @@ internal static class PerfOverlayLayout
         foreach (var line in lines)
         {
             if (!line.Labeled) continue;
-            labelWidth = Math.Max(labelWidth, x.Measure(PerfFont.Label, PerfMetrics.GroupLabel(line.Group)));
+            labelWidth = Math.Max(labelWidth, x.Measure(PerfFont.Label, line.Label));
         }
         var left = x.Pad + x.Ink;
         var cellsLeft = left + (labelWidth > 0 ? labelWidth + x.LabelGap : 0);
@@ -205,12 +205,12 @@ internal static class PerfOverlayLayout
         var right = left;
         var y = x.Pad;
         Line? frameLine = null;
-        PerfGroup? previous = null;
+        string? previous = null;
         foreach (var line in lines)
         {
             // Dense configs (sub-labeled lines) get air between group blocks.
-            if (sc.UseSub && previous is not null && previous != line.Group) y += x.Px(BlockGap);
-            previous = line.Group;
+            if (sc.UseSub && previous is not null && previous != line.Label) y += x.Px(BlockGap);
+            previous = line.Label;
             line.Top = y;
             var entry = line.Entries[0];
             line.Height = line.Numbers ? x.TextHeight
@@ -233,7 +233,7 @@ internal static class PerfOverlayLayout
         foreach (var line in lines)
         {
             if (!line.Labeled) continue;
-            x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Label, PerfMetrics.GroupLabel(line.Group), left, BaselineOf(x, line) - x.Label.Ascent, default));
+            x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Label, line.Label, left, BaselineOf(x, line) - x.Label.Ascent, default));
         }
 
         if (lines.Count > 0) y -= x.RowGap;
@@ -265,21 +265,21 @@ internal static class PerfOverlayLayout
     {
         var lines = new List<Line>();
         Line? numbers = null;
-        PerfGroup? group = null;
+        string? group = null;
         var blockHasLine = false;
         Line NewLine(Entry e, bool isNumbers)
         {
-            var line = new Line { Group = e.Metric.Group, Numbers = isNumbers };
-            line.Labeled = !blockHasLine && PerfMetrics.GroupLabel(e.Metric.Group).Length > 0;
+            var line = new Line { Label = e.Metric.Label, Numbers = isNumbers };
+            line.Labeled = !blockHasLine && e.Metric.Label.Length > 0;
             blockHasLine = true;
             lines.Add(line);
             return line;
         }
         foreach (var e in entries)
         {
-            if (group != e.Metric.Group)
+            if (group != e.Metric.Label)
             {
-                group = e.Metric.Group;
+                group = e.Metric.Label;
                 numbers = null;
                 blockHasLine = false;
             }
@@ -307,7 +307,7 @@ internal static class PerfOverlayLayout
         foreach (var line in lines)
         {
             if (!line.Numbers) continue;
-            if (line.Group is PerfGroup.Gpu or PerfGroup.Cpu)
+            if (string.Equals(line.Label, "GPU", StringComparison.OrdinalIgnoreCase) || string.Equals(line.Label, "CPU", StringComparison.OrdinalIgnoreCase))
             {
                 line.Columns = shared;
                 continue;
@@ -507,13 +507,12 @@ internal static class PerfOverlayLayout
         var unitTop = valueTop + x.Value.InternalLeading - x.Unit.InternalLeading;
         var cx = x.Pad + x.Ink;
         var right = cx;
-        PerfGroup? group = null;
-        var lastTag = "";
+        string? group = null;
         var sepW = Math.Max(1, x.Px(1));
         foreach (var e in entries)
         {
-            var tag = StripTag(e);
-            if (group != e.Metric.Group || tag != lastTag)
+            var tag = e.Metric.Label;
+            if (group != tag)
             {
                 if (group is not null)
                 {
@@ -521,8 +520,7 @@ internal static class PerfOverlayLayout
                     x.Statics.Add(new PerfStatic(PerfStaticKind.Separator, PerfFont.Label, "", 0, 0, new PerfRect(cx, top + x.Ink, cx + sepW, top + lineH - x.Ink)));
                     cx += sepW + x.Px(SeparatorGap);
                 }
-                group = e.Metric.Group;
-                lastTag = tag;
+                group = tag;
                 if (tag.Length > 0)
                 {
                     x.Statics.Add(new PerfStatic(PerfStaticKind.Text, PerfFont.Label, tag, cx, baseline - x.Label.Ascent, default));
@@ -538,9 +536,6 @@ internal static class PerfOverlayLayout
         }
         return Finish(x, right + x.Ink + x.Pad, top + lineH + x.Pad);
     }
-
-    // gpu.vram reads as its own block so its tag is not a second GPU.
-    private static string StripTag(Entry e) => e.Metric.Id == "gpu.vram" ? "VRAM" : PerfMetrics.GroupLabel(e.Metric.Group);
 
     private static int PlaceStripItem(Ctx x, Entry e, int cx, int top, int lineH, int valueTop, int unitTop)
     {

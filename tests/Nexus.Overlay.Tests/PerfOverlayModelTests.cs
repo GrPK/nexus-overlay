@@ -10,7 +10,7 @@ public class PerfOverlayModelTests
     private static PerfOverlayConfig Config(params (string Id, string Show)[] items) => PerfOverlayConfig.From(new PerfOverlayState
     {
         Enabled = true,
-        Items = items.Select(i => new PerfItemState { Id = i.Id, Show = i.Show }).ToList(),
+        Items = items.Select(i => PerfTestData.Item(i.Id + ":" + i.Show)).ToList(),
     });
 
     [Fact]
@@ -20,7 +20,9 @@ public class PerfOverlayModelTests
             {"perfOverlay":{"enabled":true,"displayId":"MON-1","hideFromCapture":true,"corner":"bottom-center",
              "offsetX":900,"offsetY":12,"scalePercent":900,"layout":"strip","valueColor":"#112233","labelColor":"nope",
              "outline":false,"plate":true,"plateOpacity":70,"plateColor":"#FFFFFF","thresholdColors":false,"graphSize":"large",
-             "items":[{"id":"gpu.load","show":"bar","color":"#00FF00"},{"id":"gpu.load","show":"number"},{"id":"future.metric","show":"number"}]}}
+             "items":[{"id":"gpu.load","label":"GPU","metric":"gpu.load","show":"bar","color":"#00FF00","unit":"%","subLabel":"LOAD","format":"percent","template":"100"},
+                      {"id":"gpu.load","label":"GPU","metric":"gpu.load","show":"number"},
+                      {"id":"pump","label":"PUMP","show":"number","unit":"RPM","subLabel":"FAN","prefix":"","format":"tenths","template":"99.9"}]}}
             """;
         var state = JsonSerializer.Deserialize(json, ApiJson.Default.OverlayState)!;
         var c = PerfOverlayConfig.From(state.PerfOverlay);
@@ -43,7 +45,12 @@ public class PerfOverlayModelTests
         Assert.Equal(2, c.Items.Length);
         Assert.Equal(PerfShow.Bar, c.Items[0].Show);
         Assert.Equal(0xFF00FF00u, c.Items[0].Color);
-        Assert.Null(c.Items[1].Metric);
+        var gpu = c.Items[0].Metric;
+        Assert.Equal(("GPU", "%", "100", PerfValueFormat.Percent, "LOAD"), (gpu.Label, gpu.Unit, gpu.Template, gpu.Format, gpu.SubLabel));
+        var pump = c.Items[1].Metric;
+        Assert.Equal("", pump.Id);
+        Assert.Equal(("PUMP", "RPM", PerfValueFormat.Tenths), (pump.Label, pump.Unit, pump.Format));
+        Assert.False(pump.IsFrametime || pump.IsCores || pump.IsClock);
     }
 
     [Fact]
@@ -124,26 +131,34 @@ public class PerfOverlayModelTests
         Assert.Equal("07:05", new string(buffer[..PerfFormat.FixedTime(new DateTime(2026, 1, 1, 7, 5, 59), buffer)]));
     }
 
-    [Fact]
-    public void Every_catalog_metric_has_info_and_its_template_fits_the_buffer()
+    [Theory]
+    [InlineData("hundredths", 1.256, "1.26")]
+    [InlineData("hundredths", 12.34, "12.3")]
+    [InlineData("hundredths", 123.4, "123")]
+    [InlineData("hundredths", 0, "0.00")]
+    [InlineData("percent", 63.4, "63")]
+    public void Formats_write_the_expected_text(string name, double value, string expected)
     {
-        var ids = new[]
+        var format = Enum.Parse<PerfValueFormat>(name, ignoreCase: true);
+        Span<char> buffer = stackalloc char[PerfFormat.MaxChars];
+        Assert.Equal(expected, new string(buffer[..PerfFormat.Write(format, value, buffer)]));
+    }
+
+    [Fact]
+    public void Labels_and_units_are_read_from_the_config_not_a_built_in_table()
+    {
+        var c = PerfOverlayConfig.From(new PerfOverlayState
         {
-            "fps", "fps.low1", "fps.avg", "frametime", "gpu.load", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock", "gpu.power",
-            "gpu.vram", "gpu.fan", "cpu.load", "cpu.temp", "cpu.clock", "cpu.power", "cpu.cores", "ram.used", "system.time",
-        };
-        foreach (var id in ids)
-        {
-            var m = PerfMetrics.Find(id);
-            Assert.NotNull(m);
-            Assert.True(m!.Template.Length < PerfFormat.MaxChars);
-        }
-        Assert.Null(PerfMetrics.Find("nope"));
+            Items = new List<PerfItemState> { new() { Id = "x", Label = "ÄÖ→☃", Unit = "µV", SubLabel = "ΔT", Show = "graph", Format = "tenths", Template = "99.9" } },
+        });
+        var m = c.Items[0].Metric;
+        Assert.Equal(("ÄÖ→☃", "µV", "ΔT"), (m.Label, m.Unit, m.SubLabel));
     }
 
     // ---- runtime
 
-    private static PerfItemConfig Item(string id, PerfShow show = PerfShow.Number) => new(id, PerfMetrics.Find(id), show, null);
+    private static PerfItemConfig Item(string id, PerfShow show = PerfShow.Number) =>
+        PerfOverlayConfig.From(new PerfOverlayState { Items = new List<PerfItemState> { PerfTestData.Item(id + ":" + show.ToString().ToLowerInvariant()) } }).Items[0];
 
     private static PerfFeed Feed(params PerfReading[] readings) => new() { Items = readings.ToList() };
 
@@ -349,14 +364,6 @@ public class PerfOverlayModelTests
         var plain = editing with { Editing = false };
         Assert.NotEqual(editing, plain);
         Assert.True(editing.SameLook(plain));
-    }
-
-    [Fact]
-    public void An_unknown_metric_is_never_present()
-    {
-        var rt = new PerfItemRuntime();
-        rt.Apply(new PerfItemConfig("x", null, PerfShow.Number, null), new PerfReading { Id = "x", V = 1 }, null, Now);
-        Assert.False(rt.Present);
     }
 }
 

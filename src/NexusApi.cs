@@ -196,12 +196,20 @@ internal sealed class PerfOverlayState
     public bool Editing { get; set; }
 }
 
-/// <summary>One configured metric: a catalog id and how it is drawn.</summary>
+/// <summary>One shown item: its row id (readings are keyed by it), label, how it is drawn, and its unit, tags and text format.</summary>
 internal sealed class PerfItemState
 {
     public string Id { get; set; } = "";
+    public string Label { get; set; } = "";
+    /// <summary>The catalog metric id for a metric item (frametime, cpu.cores and system.time draw specially); null for a sensor.</summary>
+    public string? Metric { get; set; }
     public string Show { get; set; } = "number";
     public string? Color { get; set; }
+    public string Unit { get; set; } = "";
+    public string SubLabel { get; set; } = "";
+    public string Prefix { get; set; } = "";
+    public string Format { get; set; } = "whole";
+    public string Template { get; set; } = "9999";
 }
 
 /// <summary>GET /overlay/perf: one reading per configured item the service supplies; an absent entry has no reading.</summary>

@@ -19,11 +19,7 @@ public class PerfOverlayLayoutTests
     {
         Enabled = true,
         Layout = layout,
-        Items = specs.Select(spec =>
-        {
-            var parts = spec.Split(':');
-            return new PerfItemState { Id = parts[0], Show = parts.Length > 1 ? parts[1] : "number" };
-        }).ToList(),
+        Items = specs.Select(PerfTestData.Item).ToList(),
     });
 
     private static PerfCompiledLayout Compile(PerfOverlayConfig c, double scale = 1, int cores = 0, bool[]? present = null, bool[]? widen = null) =>
@@ -393,11 +389,64 @@ public class PerfOverlayLayoutTests
     }
 
     [Fact]
-    public void The_strip_tags_vram_as_its_own_block()
+    public void The_strip_tag_is_the_items_label_so_a_vram_label_makes_its_own_block()
     {
-        var layout = Compile(Config("strip", "gpu.load", "gpu.vram", "cpu.load"));
+        var layout = Compile(Config("strip", "gpu.load", "gpu.vram@VRAM", "cpu.load"));
         var tags = layout.Statics.Where(s => s.Kind == PerfStaticKind.Text).Select(s => s.Text).ToArray();
         Assert.Equal(new[] { "GPU", "VRAM", "CPU" }, tags);
+        Assert.Equal(new[] { "GPU", "CPU" }, Compile(Config("strip", "gpu.load", "gpu.vram", "cpu.load")).Statics.Where(s => s.Kind == PerfStaticKind.Text).Select(s => s.Text));
+    }
+
+    private static PerfOverlayConfig CustomConfig(string layout, params PerfItemState[] items) =>
+        PerfOverlayConfig.From(new PerfOverlayState { Enabled = true, Layout = layout, Items = items.ToList() });
+
+    [Fact]
+    public void Consecutive_items_with_one_label_share_a_line_whatever_their_source_and_a_bar_gets_its_own_line_under_it()
+    {
+        var c = CustomConfig("stacked",
+            PerfTestData.Sensor("pump", "PUMP", "RPM", "FAN"),
+            PerfTestData.Sensor("liq", "PUMP", "°C", "TEMP", template: "100"),
+            PerfTestData.Sensor("duty", "PUMP", "%", "CTRL", show: "bar", format: "percent", template: "100"),
+            PerfTestData.Sensor("rail", "12V", "V", "VOLT", format: "hundredths", template: "9.99"));
+        var l = Compile(c);
+        Assert.Equal(new[] { "PUMP", "12V" }, l.Statics.Where(s => s.Kind == PerfStaticKind.Text && s.Font == PerfFont.Label).Select(s => s.Text));
+        Assert.Equal(Slot(l, 0).ValueTop, Slot(l, 1).ValueTop);
+        Assert.Equal("RPM", Slot(l, 0).Unit);
+        Assert.Equal("°C", Slot(l, 1).Unit);
+        Assert.Equal(PerfShape.Bar, Slot(l, 2).Shape);
+        Assert.True(Slot(l, 2).ShapeRect.Top > Slot(l, 1).Ink.Bottom - 1);
+        Assert.Contains(l.Statics, s => s.Font == PerfFont.Unit && s.Text == "CTRL");
+        Assert.Equal("V", Slot(l, 3).Unit);
+    }
+
+    [Fact]
+    public void At_most_four_number_cells_share_a_line_for_any_label()
+    {
+        var items = Enumerable.Range(0, 6).Select(i => PerfTestData.Sensor("s" + i, "TEMPS", "°C", "TEMP", template: "100")).ToArray();
+        var l = Compile(CustomConfig("stacked", items));
+        Assert.Equal(1, l.Slots.Take(4).Select(s => s.ValueTop).Distinct().Count());
+        Assert.True(l.Slots[4].ValueTop > l.Slots[3].ValueTop);
+        Assert.Equal(new[] { "TEMPS" }, l.Statics.Where(s => s.Kind == PerfStaticKind.Text).Select(s => s.Text));
+    }
+
+    [Fact]
+    public void A_label_of_any_characters_at_the_cap_widens_the_label_column_and_each_label_is_a_static_built_at_compile()
+    {
+        var narrow = Compile(CustomConfig("stacked", PerfTestData.Sensor("a", "AB", "W", "PWR", template: "99.9", format: "tenths")));
+        var wide = Compile(CustomConfig("stacked", PerfTestData.Sensor("a", "WWWWWW", "W", "PWR", template: "99.9", format: "tenths")));
+        Assert.True(wide.Width > narrow.Width);
+        Assert.Equal("WWWWWW", wide.Statics.Single(s => s.Kind == PerfStaticKind.Text).Text);
+        Assert.Equal("ÄÖ☃", Compile(CustomConfig("stacked", PerfTestData.Sensor("a", "ÄÖ☃", "W", "PWR"))).Statics.Single(s => s.Kind == PerfStaticKind.Text).Text);
+    }
+
+    [Fact]
+    public void An_unlabeled_item_draws_no_label_and_the_strip_separates_blocks_by_label()
+    {
+        var l = Compile(CustomConfig("strip",
+            PerfTestData.Sensor("a", "FAN", "RPM", "FAN"), PerfTestData.Sensor("b", "FAN", "RPM", "FAN"),
+            PerfTestData.Sensor("c", "", "V", "VOLT", format: "hundredths", template: "9.99")));
+        Assert.Equal(new[] { "FAN" }, l.Statics.Where(s => s.Kind == PerfStaticKind.Text).Select(s => s.Text));
+        Assert.Single(l.Statics, s => s.Kind == PerfStaticKind.Separator);
     }
 
     [Fact]
