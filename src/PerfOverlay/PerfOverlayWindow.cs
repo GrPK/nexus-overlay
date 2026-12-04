@@ -311,8 +311,7 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
 
         var coversMonitor = fullscreen && foregroundMonitor == monitor;
         var area = coversMonitor ? info.rcMonitor : info.rcWork;
-        var marginX = (int)Math.Round((ScreenMarginPx + _config.OffsetX) * dpi / 96.0);
-        var marginY = (int)Math.Round((ScreenMarginPx + _config.OffsetY) * dpi / 96.0);
+        var (marginX, marginY) = Margins(new PerfRect(area.Left, area.Top, area.Right, area.Bottom), dpi);
         var (x, y) = PerfOverlayLayout.Place(_config.Corner, new PerfRect(area.Left, area.Top, area.Right, area.Bottom),
             layout.Width, layout.Height, marginX, marginY);
         var moved = x != _x || y != _y;
@@ -333,6 +332,24 @@ internal sealed unsafe class PerfOverlayWindow : IWin32WindowOwner
             Raise();
         }
     }
+
+    // The edge margin plus the percent offsets in pixels; recomputed only when the area, DPI or an offset changes, not every tick.
+    private (int X, int Y) Margins(PerfRect area, uint dpi)
+    {
+        var key = new PerfMarginKey(area, dpi, _config.OffsetX, _config.OffsetY);
+        if (_marginKey != key)
+        {
+            var edge = (int)Math.Round(ScreenMarginPx * dpi / 96.0);
+            _margins = (edge + PerfOverlayLayout.OffsetPx(_config.OffsetX, area.Width), edge + PerfOverlayLayout.OffsetPx(_config.OffsetY, area.Height));
+            _marginKey = key;
+        }
+        return _margins;
+    }
+
+    private readonly record struct PerfMarginKey(PerfRect Area, uint Dpi, int OffsetX, int OffsetY);
+
+    private PerfMarginKey _marginKey;
+    private (int X, int Y) _margins;
 
     private void UpdateItems(PerfFeed feed)
     {

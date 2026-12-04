@@ -618,6 +618,10 @@ internal static class PerfOverlayLayout
         };
     }
 
+    /// <summary>Pixels of an inward offset: <paramref name="percent"/> of a quarter of the work-area dimension, never DPI-scaled.</summary>
+    public static int OffsetPx(int percent, int dimension) =>
+        (int)Math.Round(Math.Clamp(percent, 0, PerfOverlayConfig.MaxOffsetPercent) / 100.0 * 0.25 * dimension, MidpointRounding.AwayFromZero);
+
     /// <summary>Window origin for an anchor of <paramref name="area"/>; the margins inset from the anchored edges, and a centered axis ignores its margin.</summary>
     public static (int X, int Y) Place(PerfCorner corner, PerfRect area, int width, int height, int marginX, int marginY)
     {

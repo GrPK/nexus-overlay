@@ -36,7 +36,8 @@ internal sealed record PerfOverlayConfig
 {
     public const int MinScalePercent = 50;
     public const int MaxScalePercent = 200;
-    public const int MaxOffsetPx = 400;
+    /// <summary>Offsets are percent: 100 is a quarter of the work-area width (X) or height (Y).</summary>
+    public const int MaxOffsetPercent = 100;
     public const uint DefaultValueColor = 0xFFFF8A1F;
     public const uint DefaultLabelColor = 0xFFC9CED8;
 
@@ -118,8 +119,8 @@ internal sealed record PerfOverlayConfig
                 "bottom-right" => PerfCorner.BottomRight,
                 _ => PerfCorner.TopLeft,
             },
-            OffsetX = Math.Clamp(s.OffsetX, 0, MaxOffsetPx),
-            OffsetY = Math.Clamp(s.OffsetY, 0, MaxOffsetPx),
+            OffsetX = Math.Clamp(s.OffsetX, 0, MaxOffsetPercent),
+            OffsetY = Math.Clamp(s.OffsetY, 0, MaxOffsetPercent),
             ScalePercent = Math.Clamp(s.ScalePercent, MinScalePercent, MaxScalePercent),
             Layout = s.Layout == "strip" ? PerfLayoutKind.Strip : PerfLayoutKind.Stacked,
             ValueColor = ParseColor(s.ValueColor) ?? DefaultValueColor,

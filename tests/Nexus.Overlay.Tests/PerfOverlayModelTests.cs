@@ -30,7 +30,7 @@ public class PerfOverlayModelTests
         Assert.Equal(PerfCorner.BottomCenter, c.Corner);
         Assert.Equal("MON-1", c.DisplayId);
         Assert.True(c.HideFromCapture);
-        Assert.Equal(PerfOverlayConfig.MaxOffsetPx, c.OffsetX);
+        Assert.Equal(PerfOverlayConfig.MaxOffsetPercent, c.OffsetX);
         Assert.Equal(12, c.OffsetY);
         Assert.Equal(PerfOverlayConfig.MaxScalePercent, c.ScalePercent);
         Assert.Equal(PerfLayoutKind.Strip, c.Layout);

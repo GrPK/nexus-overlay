@@ -491,6 +491,40 @@ public class PerfOverlayLayoutTests
         Assert.Equal((x, y), PerfOverlayLayout.Place((PerfCorner)corner, new PerfRect(0, 0, 1920, 1040), 200, 100, 10, 10));
     }
 
+    [Theory]
+    [InlineData(100, 2560, 640)]
+    [InlineData(100, 1440, 360)]
+    [InlineData(50, 2560, 320)]
+    [InlineData(50, 1440, 180)]
+    [InlineData(100, 1920, 480)]
+    [InlineData(100, 1080, 270)]
+    [InlineData(10, 1920, 48)]
+    [InlineData(33, 1920, 158)]
+    [InlineData(33, 1080, 89)]
+    [InlineData(1, 1920, 5)]
+    [InlineData(0, 1920, 0)]
+    [InlineData(250, 1920, 480)]
+    [InlineData(-4, 1920, 0)]
+    public void An_offset_percent_is_that_share_of_a_quarter_of_the_work_area_dimension(int percent, int dimension, int expected)
+    {
+        Assert.Equal(expected, PerfOverlayLayout.OffsetPx(percent, dimension));
+    }
+
+    [Fact]
+    public void The_offset_pixels_add_to_the_edge_margin_inward_from_the_anchor_on_both_work_areas()
+    {
+        foreach (var (w, h) in new[] { (2560, 1440), (1920, 1080) })
+        {
+            var area = new PerfRect(0, 0, w, h);
+            var mx = 10 + PerfOverlayLayout.OffsetPx(40, w);
+            var my = 10 + PerfOverlayLayout.OffsetPx(25, h);
+            Assert.Equal((mx, my), PerfOverlayLayout.Place(PerfCorner.TopLeft, area, 200, 100, mx, my));
+            Assert.Equal((w - mx - 200, h - my - 100), PerfOverlayLayout.Place(PerfCorner.BottomRight, area, 200, 100, mx, my));
+        }
+        Assert.Equal(10 + 256, 10 + PerfOverlayLayout.OffsetPx(40, 2560));
+        Assert.Equal(10 + 192, 10 + PerfOverlayLayout.OffsetPx(40, 1920));
+    }
+
     [Fact]
     public void Offsets_move_inward_from_the_anchored_edges()
     {
