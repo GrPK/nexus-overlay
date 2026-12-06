@@ -310,6 +310,18 @@ internal sealed unsafe class WebViewWidgetHost : IWin32WindowOwner, IDisposable
         return null;
     }
 
+    private bool _hostHidden;
+
+    /// <summary>Follows the kiosk's visibility; views laid out while hidden stay hidden until shown.</summary>
+    public void SetHostVisible(bool visible)
+    {
+        _hostHidden = !visible;
+        foreach (var v in _byId.Values)
+        {
+            if (v.Ready && !v.Destroyed && v.AppliedShown) Wv2.Ctrl_put_IsVisible(v.Controller, visible);
+        }
+    }
+
     public void OnKioskDeactivated()
     {
         if (!_activatable) return;
@@ -851,7 +863,7 @@ internal sealed unsafe class WebViewWidgetHost : IWin32WindowOwner, IDisposable
 
         if (!view.AppliedShown)
         {
-            Wv2.Ctrl_put_IsVisible(view.Controller, true);
+            Wv2.Ctrl_put_IsVisible(view.Controller, !_hostHidden);
             view.AppliedShown = true;
         }
     }

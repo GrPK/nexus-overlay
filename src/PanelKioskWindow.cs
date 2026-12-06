@@ -145,8 +145,8 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     /// stretches after repeated attempts so a broken WebView2 cannot churn.
     /// </summary>
     public bool Unhealthy(int attempts)
-        => (Failed || !HasConfirmedContent)
-           && AgeMs > (attempts >= RecreateFastAttempts ? ContentDeadlineSlowMs : ContentDeadlineMs);
+        => KioskWatchdogPolicy.Unhealthy(Failed, HasConfirmedContent, _hostVisible, AgeMs,
+            attempts >= RecreateFastAttempts ? ContentDeadlineSlowMs : ContentDeadlineMs);
 
     /// <summary>Milliseconds since construction; the content-watchdog deadline base.</summary>
     public long AgeMs => Environment.TickCount64 - _createdTick;
@@ -190,7 +190,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     private long _webMessageToken;
     private WebViewWidgetHost? _widgets;
     private int _navRetries;
-    private readonly long _createdTick = Environment.TickCount64;
+    private long _createdTick = Environment.TickCount64;
     private PanelMonitorGuard? _monitorGuard;
     private PanelTaskbarGuard? _taskbarGuard;
     private bool _disposed;
@@ -818,6 +818,14 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         if (visible) ApplyMemoryTarget(true);
         Wv2.Ctrl_put_IsVisible(_controller, visible);
         if (!visible) ApplyMemoryTarget(false);
+        // Widget views are separate controllers in child windows; the main controller's visibility does not reach them.
+        _widgets?.SetHostVisible(visible);
+        if (!visible) return;
+        // A long-hidden kiosk must not be judged stale on re-show, and a paint never confirmed while hidden is probed afresh.
+        _createdTick = Environment.TickCount64;
+        StartPaintConfirmationPoll();
+        if (Native.GetForegroundWindow() == Hwnd && !Native.IsChild(Hwnd, Native.GetFocus()))
+            Wv2.Ctrl_MoveFocusProgrammatic(_controller);
     }
 
     private void ApplyMemoryTarget(bool normal)
@@ -893,6 +901,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         Wv2.Wv2_add_ProcessFailed(_coreWebView2, _processFailedHandler, out _processFailedToken);
 
         _widgets = new WebViewWidgetHost(Hwnd, _navigationUrl, _compatibilityRendering, PostToPage, SetWidgetEditing);
+        if (!_hostVisible) _widgets.SetHostVisible(false);
         _webMessageHandler = WebView2Callbacks.CreateWebMessageReceivedHandler(&OnWebMessageReceivedStatic);
         Wv2.Wv2_add_WebMessageReceived(_coreWebView2, _webMessageHandler, out _webMessageToken);
 

@@ -32,6 +32,7 @@
     <Compile Include="..\..\src\MonitorKioskPlan.cs" Link="src\MonitorKioskPlan.cs" />
     <Compile Include="..\..\src\PanelHostMessage.cs" Link="src\PanelHostMessage.cs" />
     <Compile Include="..\..\src\PanelActivation.cs" Link="src\PanelActivation.cs" />
+    <Compile Include="..\..\src\KioskWatchdogPolicy.cs" Link="src\KioskWatchdogPolicy.cs" />
     <Compile Include="..\..\src\PanelFrost.cs" Link="src\PanelFrost.cs" />
     <Compile Include="..\..\src\PanelInputState.cs" Link="src\PanelInputState.cs" />
     <Compile Include="..\..\src\KioskPolicy.cs" Link="src\KioskPolicy.cs" />
