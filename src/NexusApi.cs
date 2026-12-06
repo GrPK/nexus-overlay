@@ -161,6 +161,8 @@ internal sealed class OverlayState
     public bool Y70CompatibilityRendering { get; set; }
     [JsonPropertyName("y70KeepCursorOff")]
     public bool Y70KeepCursorOff { get; set; }
+    [JsonPropertyName("panelScreenOff")]
+    public bool PanelScreenOff { get; set; }
     [JsonPropertyName("assignments")]
     public List<DisplayAssignment> Assignments { get; set; } = new();
     [JsonPropertyName("streams")]

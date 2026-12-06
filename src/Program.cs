@@ -287,6 +287,7 @@ internal static class Program
         var url = PanelKioskUrl.For(ServiceOrigin, PanelDisplay.Surface, _pairedToken, seeThrough);
         _panelKiosk = new PanelKioskWindow(target, url, reserve, seeThrough: seeThrough, compatibilityRendering: compat, topmost: topmost);
         var created = _panelKiosk;
+        if (_state?.PanelScreenOff == true) created.SetHostVisible(false);
         // Drop the reference on ANY teardown, including one the OS drives
         // directly (bypassing ClosePanelKiosk), so a dead kiosk never
         // wedges the next reconcile poll against a disposed reference.
@@ -645,6 +646,7 @@ internal static class Program
         kiosk.SetMonitorGuard(state.ReserveMonitor);
         kiosk.SetTopmost(state.PanelAlwaysOnTop);
         kiosk.ReassertTaskbar();
+        kiosk.SetHostVisible(!state.PanelScreenOff);
         if (kiosk.HasConfirmedContent && !kiosk.Failed) _kioskUnconfirmedRecreates = 0;
 
         string? reason = null;

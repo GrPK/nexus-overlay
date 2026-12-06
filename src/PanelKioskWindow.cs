@@ -180,6 +180,8 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     private IntPtr _controller;
     private IntPtr _controller2;
     private IntPtr _coreWebView2;
+    private IntPtr _coreWebView2_19;
+    private bool _hostVisible = true;
     private long _navStartingToken;
     private long _navCompletedToken;
     private long _newWindowToken;
@@ -807,6 +809,24 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         Log.Info($"panel-kiosk CreateCoreWebView2Controller hr=0x{hr:X8}");
     }
 
+    /// <summary>Hidden, the page stops rendering and a low memory target lets the runtime trim the renderer. Safe before the controller exists: the state is applied when it is created.</summary>
+    public void SetHostVisible(bool visible)
+    {
+        if (_hostVisible == visible) return;
+        _hostVisible = visible;
+        if (_controller == IntPtr.Zero) return;
+        if (visible) ApplyMemoryTarget(true);
+        Wv2.Ctrl_put_IsVisible(_controller, visible);
+        if (!visible) ApplyMemoryTarget(false);
+    }
+
+    private void ApplyMemoryTarget(bool normal)
+    {
+        if (_coreWebView2_19 == IntPtr.Zero) return;
+        Wv2.Wv2_19_put_MemoryUsageTargetLevel(_coreWebView2_19,
+            normal ? Wv2.MemoryUsageTargetLevelNormal : Wv2.MemoryUsageTargetLevelLow);
+    }
+
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
     private static int OnControllerCreatedStatic(IntPtr self, int errorCode, IntPtr controller)
     {
@@ -834,13 +854,15 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
 
         Native.GetClientRect(Hwnd, out var rc);
         Wv2.Ctrl_put_Bounds(_controller, rc);
-        Wv2.Ctrl_put_IsVisible(_controller, true);
+        Wv2.Ctrl_put_IsVisible(_controller, _hostVisible);
 
         if (WebView2Native.Failed(Wv2.Ctrl_get_CoreWebView2(_controller, out _coreWebView2)) || _coreWebView2 == IntPtr.Zero)
         {
             Log.Error("panel-kiosk get_CoreWebView2 failed");
             return;
         }
+        _coreWebView2_19 = Wv2.QueryInterface(_coreWebView2, Wv2.IID_ICoreWebView2_19);
+        if (!_hostVisible) ApplyMemoryTarget(false);
 
         if (WebView2Native.Succeeded(Wv2.Wv2_get_Settings(_coreWebView2, out var settings)) && settings != IntPtr.Zero)
         {
@@ -1174,6 +1196,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
                 Wv2.Release(_controller);
                 _controller = IntPtr.Zero;
             }
+            if (_coreWebView2_19 != IntPtr.Zero) { Wv2.Release(_coreWebView2_19); _coreWebView2_19 = IntPtr.Zero; }
             if (_coreWebView2 != IntPtr.Zero) { Wv2.Release(_coreWebView2); _coreWebView2 = IntPtr.Zero; }
             if (_controller2 != IntPtr.Zero) { Wv2.Release(_controller2); _controller2 = IntPtr.Zero; }
             if (_env != IntPtr.Zero) { Wv2.Release(_env); _env = IntPtr.Zero; }
