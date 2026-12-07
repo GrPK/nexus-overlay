@@ -336,4 +336,36 @@ public class CursorGuardGeometryTests
         Assert.Equal(MouseEntryVerdict.Accepted,
             MouseEntryTracker.JudgeAtHook(ref tracker, true, true, (2900, 500), new[] { q60, y70 }, 1010, out _));
     }
+
+    private static readonly (int Left, int Top, int Right, int Bottom) Kiosk = (1000, 1000, 2000, 3000);
+
+    [Theory]
+    [InlineData(990, 1500, 1000, 2500, 10)]   // from the left, onto the first column
+    [InlineData(2010, 1500, 1999, 1200, 11)]  // from the right, onto the last column
+    [InlineData(1500, 980, 1300, 1000, 20)]   // from above, onto the first row
+    [InlineData(1500, 3005, 1700, 2999, 6)]   // from below, onto the last row
+    [InlineData(840, 1500, 1000, 1500, 160)]  // at the reach limit
+    public void IsEdgeHandoff_LandingOnTheEdgeFacingTheMouse_IsTrue(int mx, int my, int lx, int ly, int reach)
+    {
+        Assert.True(CursorGuardGeometry.IsEdgeHandoff((mx, my), (lx, ly), Kiosk, out var reachPx));
+        Assert.Equal(reach, reachPx);
+    }
+
+    [Theory]
+    [InlineData(990, 1500, 1001, 1500)]   // one pixel inside the edge
+    [InlineData(2010, 1500, 1000, 1500)]  // the mouse is on the other side
+    [InlineData(839, 1500, 1000, 1500)]   // the mouse is too far away
+    [InlineData(1500, 1500, 1000, 1500)]  // the mouse was already on the kiosk
+    [InlineData(990, 1500, 999, 1500)]    // the landing is off the kiosk
+    public void IsEdgeHandoff_AnythingElse_IsFalse(int mx, int my, int lx, int ly)
+    {
+        Assert.False(CursorGuardGeometry.IsEdgeHandoff((mx, my), (lx, ly), Kiosk, out _));
+    }
+
+    [Fact]
+    public void IsEdgeHandoff_OntoTheY70FromThePrimaryBesideIt()
+    {
+        Assert.True(CursorGuardGeometry.IsEdgeHandoff((12, 300), (-1, -900), Y70, out var reachPx));
+        Assert.Equal(13, reachPx);
+    }
 }

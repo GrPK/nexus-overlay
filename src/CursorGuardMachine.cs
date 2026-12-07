@@ -21,15 +21,18 @@ internal interface ICursorGuardWorld
     void RefreshMonitors();
 }
 
-/// <summary>Outcome of one mouse hook event: swallow it, and the slide length when it let an entry through.</summary>
-internal readonly record struct GuardHookResult(bool Block, int AcceptedSlidePx)
+/// <summary>
+/// Outcome of one mouse hook event: swallow it, and the slide length when it let an entry through.
+/// <paramref name="Handoff"/> marks an entry a mouse tool made (see <see cref="CursorGuardGeometry.IsEdgeHandoff"/>).
+/// </summary>
+internal readonly record struct GuardHookResult(bool Block, int AcceptedSlidePx, bool Handoff = false)
 {
     public const int NoEntry = -1;
 
     public bool EntryAccepted => AcceptedSlidePx >= 0;
 }
 
-internal enum GuardEventKind { None, EntryAccepted, MoveCursor, HoldStranded }
+internal enum GuardEventKind { None, EntryAccepted, MoveCursor, HoldStranded, HandoffAccepted }
 
 /// <summary>Outcome of one cursor-move event: what the Win32 side must do and log.</summary>
 internal readonly record struct GuardEventResult(
@@ -52,6 +55,8 @@ internal sealed class CursorGuardMachine
     // The tracker is already consumed when the cursor-move callback snaps the
     // cursor back, so a rejection the hook made is kept for its log reason.
     private long _hookRejectedAtMs = long.MinValue / 2;
+    // When the hook last recorded an untagged mouse move at _lastMousePt.
+    private long _lastMouseMoveAtMs = long.MinValue / 2;
 
     public CursorGuardMachine(ICursorGuardWorld world) => _world = world;
 
@@ -68,6 +73,7 @@ internal sealed class CursorGuardMachine
     {
         _mouseEntry = default;
         _hookRejectedAtMs = long.MinValue / 2;
+        _lastMouseMoveAtMs = long.MinValue / 2;
         _lastMousePt = cursor;
         _mouseOnKiosk = InKiosk(cursor);
         _strandedFrom = null;
@@ -102,6 +108,11 @@ internal sealed class CursorGuardMachine
         if (!wall && isUntaggedMouseMove && ptOnKiosk && _mouseEntry.Armed && InKiosk(cursor) && !_world.OnKeepOffPanel(cursor))
             entry = MouseEntryTracker.JudgeAtHook(ref _mouseEntry, ptOnKiosk, true, cursor, _world.Kiosks, nowMs, out slidePx);
 
+        // A mouse tool already put the cursor on the kiosk's edge and this is the next move from there.
+        // Judged before this event updates the time of the last mouse move.
+        var handoff = !wall && isUntaggedMouseMove && ptOnKiosk && entry != MouseEntryVerdict.Accepted
+            && !_world.OnKeepOffPanel(cursor) && TryHandoff(cursor, nowMs, out slidePx);
+
         if (isUntaggedMouseMove && !CursorGuardGeometry.OnAnyMonitor(raw, monitors))
             _mouseEntry.Arm(raw, cursor, nowMs);
 
@@ -109,7 +120,7 @@ internal sealed class CursorGuardMachine
 
         if (ptOnKiosk || _world.HasKeepOff)
         {
-            if (entry == MouseEntryVerdict.Accepted)
+            if (entry == MouseEntryVerdict.Accepted || handoff)
             {
                 AcceptEntry(cursor);
             }
@@ -124,8 +135,10 @@ internal sealed class CursorGuardMachine
         if (passThrough) return new GuardHookResult(false, GuardHookResult.NoEntry);
         _lastMousePt = pt;
         _mouseOnKiosk = ptOnKiosk;
+        if (isUntaggedMouseMove) _lastMouseMoveAtMs = nowMs;
         if (!ptOnKiosk) _strandedFrom = null;
-        return new GuardHookResult(false, entry == MouseEntryVerdict.Accepted ? slidePx : GuardHookResult.NoEntry);
+        return new GuardHookResult(false,
+            entry == MouseEntryVerdict.Accepted || handoff ? slidePx : GuardHookResult.NoEntry, handoff);
     }
 
     public GuardEventResult CursorMoved((int X, int Y) cursor, long nowMs)
@@ -139,6 +152,11 @@ internal sealed class CursorGuardMachine
         {
             AcceptEntry(cursor);
             return new GuardEventResult(GuardEventKind.EntryAccepted, SlidePx: slidePx);
+        }
+        if (!keepOff && TryHandoff(cursor, nowMs, out var reachPx))
+        {
+            AcceptEntry(cursor);
+            return new GuardEventResult(GuardEventKind.HandoffAccepted, SlidePx: reachPx);
         }
 
         var mouseOnPanel = _mouseOnKiosk && _strandedFrom is null;
@@ -170,6 +188,22 @@ internal sealed class CursorGuardMachine
             return new GuardEventResult(GuardEventKind.HoldStranded, origin);
         }
         return default;
+    }
+
+    /// <summary>
+    /// A mouse tool's crossing: the cursor sits on a kiosk's edge facing where the mouse moved
+    /// moments ago, the tool having swallowed the move that crossed (see
+    /// <see cref="CursorGuardGeometry.IsEdgeHandoff"/>). Only judged while the mouse is off every
+    /// panel and no stranded cursor is held.
+    /// </summary>
+    private bool TryHandoff((int X, int Y) cursor, long nowMs, out int reachPx)
+    {
+        reachPx = 0;
+        if (_mouseOnKiosk || _strandedFrom is not null) return false;
+        if (nowMs - _lastMouseMoveAtMs > MouseEntryTracker.WindowMs) return false;
+        var kiosks = _world.Kiosks;
+        var kiosk = CursorGuardGeometry.IndexContaining(cursor, kiosks);
+        return kiosk >= 0 && CursorGuardGeometry.IsEdgeHandoff(_lastMousePt, cursor, kiosks[kiosk], out reachPx);
     }
 
     private void AcceptEntry((int X, int Y) cursor)

@@ -431,4 +431,112 @@ public class CursorGuardMachineTests
         m.Start((1000, 500));
         Assert.False(m.EntryArmed);
     }
+
+    // A mouse tool (Little Big Mouse and the like) whose hook runs before the guard's swallows the
+    // move that crosses the primary's right edge and puts the cursor on the kiosk's first column, at
+    // the height it maps. The guard saw the moves before it, never the one that crossed.
+
+    [Fact]
+    public void MouseToolHandoffOntoTheKioskEdge_CallbackFirst_IsTheMouses()
+    {
+        var m = new CursorGuardMachine(SingleKiosk());
+        m.Start((1850, 600));
+        Hook(m, (1890, 600), (1850, 600), 1000);
+        var result = m.CursorMoved((1920, 1700), 1004);
+        Assert.Equal(GuardEventKind.HandoffAccepted, result.Kind);
+        Assert.Equal(30, result.SlidePx);
+        Assert.True(m.MouseOnKiosk);
+        Assert.False(Hook(m, (1926, 1702), (1920, 1700), 1008).Block);
+        Assert.Equal(GuardEventKind.None, m.CursorMoved((1926, 1702), 1010).Kind);
+        Assert.True(m.MouseOnKiosk);
+    }
+
+    [Fact]
+    public void MouseToolHandoffOntoTheKioskEdge_HookFirst_IsTheMouses()
+    {
+        var m = new CursorGuardMachine(SingleKiosk());
+        m.Start((1850, 600));
+        Hook(m, (1890, 600), (1850, 600), 1000);
+        var hook = Hook(m, (1926, 1702), (1920, 1700), 1004);
+        Assert.False(hook.Block);
+        Assert.True(hook.EntryAccepted);
+        Assert.True(hook.Handoff);
+        Assert.Equal(30, hook.AcceptedSlidePx);
+        Assert.Equal(GuardEventKind.None, m.CursorMoved((1926, 1702), 1008).Kind);
+        Assert.True(m.MouseOnKiosk);
+        Assert.Equal((1926, 1702), m.LastMousePt);
+    }
+
+    [Fact]
+    public void MouseToolHandoffDownOntoTheKioskTopRow_IsTheMouses()
+    {
+        var world = SingleKiosk();
+        world.MonitorList.Add((1920, -458, 2400, 22));
+        var m = new CursorGuardMachine(world);
+        m.Start((2100, 0));
+        Hook(m, (2100, 12), (2100, 0), 1000);
+        var result = m.CursorMoved((2050, 22), 1004);
+        Assert.Equal(GuardEventKind.HandoffAccepted, result.Kind);
+        Assert.Equal(10, result.SlidePx);
+        Assert.True(m.MouseOnKiosk);
+    }
+
+    [Fact]
+    public void TouchOnTheKioskEdgeWhileTheMouseRests_IsReturnedToTheMouse()
+    {
+        var m = new CursorGuardMachine(SingleKiosk());
+        m.Start((1850, 600));
+        Hook(m, (1890, 600), (1850, 600), 1000);
+        var result = m.CursorMoved((1920, 1700), 1000 + MouseEntryTracker.WindowMs + 1);
+        Assert.Equal(GuardEventKind.MoveCursor, result.Kind);
+        Assert.Equal((1890, 600), result.Target);
+        Assert.Equal("touch", result.Reason);
+        Assert.False(m.MouseOnKiosk);
+    }
+
+    [Fact]
+    public void TouchOnTheKioskEdgeWhileTheMouseMovesFarFromIt_IsReturnedToTheMouse()
+    {
+        var m = new CursorGuardMachine(SingleKiosk());
+        m.Start((1000, 500));
+        Hook(m, (1005, 500), (1000, 500), 1000);
+        var result = m.CursorMoved((1920, 900), 1004);
+        Assert.Equal(GuardEventKind.MoveCursor, result.Kind);
+        Assert.Equal((1005, 500), result.Target);
+        Assert.Equal("touch", result.Reason);
+    }
+
+    [Fact]
+    public void TouchJustInsideTheKioskEdgeRightAfterAMouseMove_IsReturnedToTheMouse()
+    {
+        var m = new CursorGuardMachine(SingleKiosk());
+        m.Start((1850, 600));
+        Hook(m, (1890, 600), (1850, 600), 1000);
+        var result = m.CursorMoved((1921, 1700), 1004);
+        Assert.Equal(GuardEventKind.MoveCursor, result.Kind);
+        Assert.Equal((1890, 600), result.Target);
+        Assert.Equal("touch", result.Reason);
+    }
+
+    [Fact]
+    public void CursorOnTheKioskEdgeWithNoMouseMoveSinceStart_IsReturned()
+    {
+        var m = new CursorGuardMachine(SingleKiosk());
+        m.Start((1890, 600));
+        var result = m.CursorMoved((1920, 1700), 5);
+        Assert.Equal(GuardEventKind.MoveCursor, result.Kind);
+        Assert.Equal((1890, 600), result.Target);
+    }
+
+    [Fact]
+    public void KeepOff_AMouseToolHandoffIsMovedOffNotAccepted()
+    {
+        var m = new CursorGuardMachine(SingleKiosk(keepOff: true));
+        m.Start((1850, 600));
+        Hook(m, (1890, 600), (1850, 600), 1000);
+        Assert.False(Hook(m, (1926, 1702), (1920, 1700), 1004).Handoff);
+        var result = m.CursorMoved((1926, 1702), 1008);
+        Assert.Equal(GuardEventKind.MoveCursor, result.Kind);
+        Assert.Equal("keep-off", result.Reason);
+    }
 }
