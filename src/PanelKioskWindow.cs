@@ -181,6 +181,8 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     private IntPtr _controller2;
     private IntPtr _coreWebView2;
     private IntPtr _coreWebView2_19;
+    private IntPtr _coreWebView2_3;
+    private IntPtr _trySuspendHandler;
     private bool _hostVisible = true;
     private long _navStartingToken;
     private long _navCompletedToken;
@@ -809,15 +811,23 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         Log.Info($"panel-kiosk CreateCoreWebView2Controller hr=0x{hr:X8}");
     }
 
-    /// <summary>Hidden, the page stops rendering and a low memory target lets the runtime trim the renderer. Safe before the controller exists: the state is applied when it is created.</summary>
+    /// <summary>Hidden, the page stops rendering and is suspended, and a low memory target lets the runtime trim the renderer. Safe before the controller exists: the state is applied when it is created.</summary>
     public void SetHostVisible(bool visible)
     {
         if (_hostVisible == visible) return;
         _hostVisible = visible;
         if (_controller == IntPtr.Zero) return;
-        if (visible) ApplyMemoryTarget(true);
+        if (visible)
+        {
+            if (_coreWebView2_3 != IntPtr.Zero) Wv2.Wv2_3_Resume(_coreWebView2_3);
+            ApplyMemoryTarget(true);
+        }
         Wv2.Ctrl_put_IsVisible(_controller, visible);
-        if (!visible) ApplyMemoryTarget(false);
+        if (!visible)
+        {
+            ApplyMemoryTarget(false);
+            SuspendIfHidden();
+        }
         // Widget views are separate controllers in child windows; the main controller's visibility does not reach them.
         _widgets?.SetHostVisible(visible);
         if (!visible) return;
@@ -826,6 +836,24 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         StartPaintConfirmationPoll();
         if (Native.GetForegroundWindow() == Hwnd && !Native.IsChild(Hwnd, Native.GetFocus()))
             Wv2.Ctrl_MoveFocusProgrammatic(_controller);
+    }
+
+    // Hiding alone stops painting but not script: SDK widget workers keep pushing UI updates and the
+    // hidden page re-renders them, measured on the Y70 at more renderer CPU than when visible.
+    private void SuspendIfHidden()
+    {
+        if (_hostVisible || _disposed || _coreWebView2_3 == IntPtr.Zero) return;
+        if (_trySuspendHandler == IntPtr.Zero)
+            _trySuspendHandler = WebView2Callbacks.CreateTrySuspendCompletedHandler(&OnTrySuspendCompletedStatic);
+        var hr = Wv2.Wv2_3_TrySuspend(_coreWebView2_3, _trySuspendHandler);
+        if (WebView2Native.Failed(hr)) Log.Warn($"panel-kiosk TrySuspend refused hr=0x{hr:X8}");
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static int OnTrySuspendCompletedStatic(IntPtr self, int errorCode, int isSuccessful)
+    {
+        Log.Info($"panel-kiosk suspend hr=0x{errorCode:X8} suspended={isSuccessful != 0}");
+        return WebView2Native.S_OK;
     }
 
     private void ApplyMemoryTarget(bool normal)
@@ -870,6 +898,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
             return;
         }
         _coreWebView2_19 = Wv2.QueryInterface(_coreWebView2, Wv2.IID_ICoreWebView2_19);
+        _coreWebView2_3 = Wv2.QueryInterface(_coreWebView2, Wv2.IID_ICoreWebView2_3);
         if (!_hostVisible) ApplyMemoryTarget(false);
 
         if (WebView2Native.Succeeded(Wv2.Wv2_get_Settings(_coreWebView2, out var settings)) && settings != IntPtr.Zero)
@@ -954,8 +983,16 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         if (ok)
         {
             owner._navRetries = 0;
-            owner.StartPaintConfirmationPoll();
-            owner.ScheduleStyleCheck();
+            if (!owner._hostVisible)
+            {
+                // Script probes would resume a suspended page; re-show starts the paint poll.
+                owner.SuspendIfHidden();
+            }
+            else
+            {
+                owner.StartPaintConfirmationPoll();
+                owner.ScheduleStyleCheck();
+            }
         }
         else if (status != WebErrorOperationCanceled && !owner._disposed && owner.Hwnd != IntPtr.Zero)
         {
@@ -1000,7 +1037,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
 
     private void ProbePaint()
     {
-        if (_disposed || _coreWebView2 == IntPtr.Zero || _execScriptHandler == IntPtr.Zero) return;
+        if (_disposed || _coreWebView2 == IntPtr.Zero || _execScriptHandler == IntPtr.Zero || !_hostVisible) return;
         if (HasConfirmedContent)
         {
             Native.KillTimer(Hwnd, TIMER_PAINT_POLL);
@@ -1034,7 +1071,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
 
     private void RunStyleCheck()
     {
-        if (_disposed || _coreWebView2 == IntPtr.Zero) return;
+        if (_disposed || _coreWebView2 == IntPtr.Zero || !_hostVisible) return;
         if (_styleScriptHandler == IntPtr.Zero)
         {
             _styleScriptHandler = WebView2Callbacks.CreateExecuteScriptCompletedHandler(&OnStyleScriptCompletedStatic);
@@ -1206,6 +1243,8 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
                 _controller = IntPtr.Zero;
             }
             if (_coreWebView2_19 != IntPtr.Zero) { Wv2.Release(_coreWebView2_19); _coreWebView2_19 = IntPtr.Zero; }
+            if (_coreWebView2_3 != IntPtr.Zero) { Wv2.Release(_coreWebView2_3); _coreWebView2_3 = IntPtr.Zero; }
+            if (_trySuspendHandler != IntPtr.Zero) { Wv2.Release(_trySuspendHandler); _trySuspendHandler = IntPtr.Zero; }
             if (_coreWebView2 != IntPtr.Zero) { Wv2.Release(_coreWebView2); _coreWebView2 = IntPtr.Zero; }
             if (_controller2 != IntPtr.Zero) { Wv2.Release(_controller2); _controller2 = IntPtr.Zero; }
             if (_env != IntPtr.Zero) { Wv2.Release(_env); _env = IntPtr.Zero; }

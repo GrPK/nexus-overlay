@@ -124,6 +124,9 @@ internal static unsafe class WebView2Native
     public static readonly Guid IID_ICoreWebView2_4 =
         new("20d02d59-6df2-42dc-bd06-f98a694b1302");
 
+    public static readonly Guid IID_ICoreWebView2TrySuspendCompletedHandler =
+        new("00f206a7-9d17-4605-91f6-4e8e4de192e3");
+
     public static readonly Guid IID_ICoreWebView2SetPermissionStateCompletedHandler =
         new("fc77fb30-9c9e-4076-b8c7-7644a703ca1b");
 

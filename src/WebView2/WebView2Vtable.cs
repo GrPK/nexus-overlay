@@ -91,6 +91,9 @@ internal static class WebView2Vtable
     // 37, 42, 43 unbound (BrowserProcessId, GetDevToolsProtocolEventReceiver, Stop)
     public const int Wv2_add_NewWindowRequested = 44;
     public const int Wv2_remove_NewWindowRequested = 45;
+    // ICoreWebView2_3 (QI for IID_ICoreWebView2_3).
+    public const int Wv2_3_TrySuspend = 68;
+    public const int Wv2_3_Resume = 69;
     // ICoreWebView2_4 (QI for IID_ICoreWebView2_4); _2 is 61..67, _3 is 68..72, _4 starts with FrameCreated at 73..74.
     public const int Wv2_4_add_DownloadStarting = 75;
     public const int Wv2_4_remove_DownloadStarting = 76;

@@ -129,6 +129,23 @@ internal static unsafe class Wv2
         return fn(ctrl2, argb);
     }
 
+    // ===================== ICoreWebView2_3 =====================
+
+    public static readonly Guid IID_ICoreWebView2_3 =
+        new("a0d6df20-3b92-416d-aa0c-437a9c727857");
+
+    public static int Wv2_3_TrySuspend(IntPtr wv3, IntPtr completedHandler)
+    {
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Slot(wv3, WebView2Vtable.Wv2_3_TrySuspend);
+        return fn(wv3, completedHandler);
+    }
+
+    public static int Wv2_3_Resume(IntPtr wv3)
+    {
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, int>)Slot(wv3, WebView2Vtable.Wv2_3_Resume);
+        return fn(wv3);
+    }
+
     // ===================== ICoreWebView2_19 =====================
 
     public static readonly Guid IID_ICoreWebView2_19 =

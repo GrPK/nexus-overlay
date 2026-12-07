@@ -365,4 +365,28 @@ internal static unsafe class WebView2Callbacks
         *ppv = IntPtr.Zero;
         return WebView2Native.E_NOINTERFACE;
     }
+
+    // ============== TrySuspend completed handler ==============
+
+    public static IntPtr CreateTrySuspendCompletedHandler(
+        delegate* unmanaged[Stdcall]<IntPtr, int, int, int> onInvoke)
+    {
+        var vt = AllocVtable4((IntPtr)onInvoke, &TrySuspendCompletedQI);
+        return AllocObject((IntPtr)vt);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static int TrySuspendCompletedQI(IntPtr self, Guid* iid, IntPtr* ppv)
+    {
+        if (iid == null) return WebView2Native.E_POINTER;
+        if (*iid == WebView2Native.IID_IUnknown ||
+            *iid == WebView2Native.IID_ICoreWebView2TrySuspendCompletedHandler)
+        {
+            *ppv = self;
+            AddRefInternal(self);
+            return WebView2Native.S_OK;
+        }
+        *ppv = IntPtr.Zero;
+        return WebView2Native.E_NOINTERFACE;
+    }
 }
