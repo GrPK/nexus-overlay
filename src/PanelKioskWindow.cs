@@ -183,6 +183,8 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     private IntPtr _coreWebView2_19;
     private IntPtr _coreWebView2_3;
     private IntPtr _trySuspendHandler;
+    private long _lastSuspendTick;
+    private const long SuspendRetryMs = 60_000;
     private bool _hostVisible = true;
     private long _navStartingToken;
     private long _navCompletedToken;
@@ -816,8 +818,8 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     {
         if (_hostVisible == visible)
         {
-            // Navigate and page posts resume a suspended page; each reconcile while hidden puts it back.
-            if (!visible) SuspendIfHidden();
+            // A Navigate (nav retry) resumes a suspended page; reconciles while hidden put it back, throttled so a refused suspend is not retried every poll.
+            if (!visible && Environment.TickCount64 - _lastSuspendTick >= SuspendRetryMs) SuspendIfHidden();
             return;
         }
         _hostVisible = visible;
@@ -851,6 +853,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         if (_hostVisible || _disposed || _coreWebView2_3 == IntPtr.Zero || Wv2.Wv2_3_IsSuspended(_coreWebView2_3)) return;
         if (_trySuspendHandler == IntPtr.Zero)
             _trySuspendHandler = WebView2Callbacks.CreateTrySuspendCompletedHandler(&OnTrySuspendCompletedStatic);
+        _lastSuspendTick = Environment.TickCount64;
         var hr = Wv2.Wv2_3_TrySuspend(_coreWebView2_3, _trySuspendHandler);
         if (WebView2Native.Failed(hr)) Log.Warn($"panel-kiosk TrySuspend refused hr=0x{hr:X8}");
     }
