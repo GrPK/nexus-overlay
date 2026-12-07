@@ -60,6 +60,34 @@ internal static class CursorGuardGeometry
         return best;
     }
 
+    /// <summary>
+    /// How far outside a kiosk the mouse may have been when a mouse tool hands the cursor onto it.
+    /// The tool takes the event that would leave the mouse's monitor, so the last point the hook saw
+    /// is one event's travel short of the edge; a fast move covers tens of pixels per event.
+    /// </summary>
+    public const int HandoffReachPx = 160;
+
+    /// <summary>
+    /// True when <paramref name="landing"/> looks like a mouse tool's crossing onto kiosk <paramref name="k"/>.
+    /// Tools that carry the mouse across monitors of different size or DPI (Little Big Mouse and
+    /// the like) swallow the crossing move in their own mouse hook and place the cursor on the
+    /// kiosk's first column or row, on the side the mouse came from, at a point they map. The
+    /// mouse was last seen outside the kiosk on that side, within <see cref="HandoffReachPx"/>.
+    /// A touch lands where the finger is, almost never on that one line of pixels.
+    /// </summary>
+    public static bool IsEdgeHandoff((int X, int Y) lastMouse, (int X, int Y) landing,
+        (int Left, int Top, int Right, int Bottom) k, out int reachPx)
+    {
+        reachPx = 0;
+        if (!Inside(landing, k) || Inside(lastMouse, k)) return false;
+        if (landing.X == k.Left && lastMouse.X < k.Left) reachPx = k.Left - lastMouse.X;
+        else if (landing.X == k.Right - 1 && lastMouse.X >= k.Right) reachPx = lastMouse.X - (k.Right - 1);
+        else if (landing.Y == k.Top && lastMouse.Y < k.Top) reachPx = k.Top - lastMouse.Y;
+        else if (landing.Y == k.Bottom - 1 && lastMouse.Y >= k.Bottom) reachPx = lastMouse.Y - (k.Bottom - 1);
+        else return false;
+        return reachPx <= HandoffReachPx;
+    }
+
     public static bool Inside((int X, int Y) p, (int Left, int Top, int Right, int Bottom) r) =>
         p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom;
 

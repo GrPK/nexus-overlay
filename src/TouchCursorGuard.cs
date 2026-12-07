@@ -35,6 +35,13 @@ namespace Nexus.Overlay;
 /// slides the cursor onto the kiosk beyond. A <see cref="MouseEntryTracker"/>
 /// armed by such a push marks the slide as the mouse's own.
 ///
+/// Mouse tools that carry the cursor between monitors of different size or DPI
+/// (Little Big Mouse and the like) swallow the crossing move in their own
+/// WH_MOUSE_LL hook and SetCursorPos onto the kiosk's first column or row. When
+/// their hook runs before this one, the guard never sees the mouse reach the
+/// kiosk; such a landing right after a mouse move, on the edge facing where the
+/// mouse was, is the mouse's own too (<see cref="CursorGuardGeometry.IsEdgeHandoff"/>).
+///
 /// When a display change leaves no other monitor to return to (the others went to
 /// sleep), the guard remembers where the mouse was and returns the cursor there once a monitor comes back.
 /// <see cref="KeepOffBounds"/> (each panel's "keep the mouse off" setting)
@@ -229,20 +236,35 @@ internal static unsafe class TouchCursorGuard
     private static long _nextEntryLogAt;
     private static int _entries;
     private static int _entryMaxSlidePx;
+    private static int _handoffs;
+    private static int _handoffMaxReachPx;
 
-    private static void LogEntry(int slidePx)
+    private static void LogEntry(int slidePx, bool handoff = false)
     {
-        _entries++;
-        _entryMaxSlidePx = Math.Max(_entryMaxSlidePx, slidePx);
+        if (handoff)
+        {
+            _handoffs++;
+            _handoffMaxReachPx = Math.Max(_handoffMaxReachPx, slidePx);
+        }
+        else
+        {
+            _entries++;
+            _entryMaxSlidePx = Math.Max(_entryMaxSlidePx, slidePx);
+        }
         if (Environment.TickCount64 >= _nextEntryLogAt) FlushEntryLog();
     }
 
     private static void FlushEntryLog()
     {
-        if (_entries == 0) return;
-        Log.Info($"touch-cursor-guard let the mouse slide onto a kiosk {_entries} time(s), largest slide {_entryMaxSlidePx} px");
+        if (_entries == 0 && _handoffs == 0) return;
+        if (_entries > 0)
+            Log.Info($"touch-cursor-guard let the mouse slide onto a kiosk {_entries} time(s), largest slide {_entryMaxSlidePx} px");
+        if (_handoffs > 0)
+            Log.Info($"touch-cursor-guard let a mouse tool move the cursor onto a kiosk edge {_handoffs} time(s), mouse at most {_handoffMaxReachPx} px away");
         _entries = 0;
         _entryMaxSlidePx = 0;
+        _handoffs = 0;
+        _handoffMaxReachPx = 0;
         _nextEntryLogAt = Environment.TickCount64 + MoveLogIntervalMs;
     }
 
@@ -263,7 +285,7 @@ internal static unsafe class TouchCursorGuard
                     // A touch or pen move clears a flag a real move left behind that never moved the cursor.
                     _realMouseMoveAt = CursorGuardGeometry.IsTouchOrPen(hook->dwExtraInfo) ? -1 : Environment.TickCount64;
                 }
-                if (result.EntryAccepted) LogEntry(result.AcceptedSlidePx);
+                if (result.EntryAccepted) LogEntry(result.AcceptedSlidePx, result.Handoff);
             }
         }
         catch { /* an exception must never cross back into the native hook chain */ }
@@ -286,6 +308,9 @@ internal static unsafe class TouchCursorGuard
             {
                 case GuardEventKind.EntryAccepted:
                     LogEntry(result.SlidePx);
+                    break;
+                case GuardEventKind.HandoffAccepted:
+                    LogEntry(result.SlidePx, handoff: true);
                     break;
                 case GuardEventKind.MoveCursor:
                     LogMove((c.x, c.y), result.Target, result.Reason);
