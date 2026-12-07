@@ -146,6 +146,13 @@ internal static unsafe class Wv2
         return fn(wv3);
     }
 
+    public static bool Wv2_3_IsSuspended(IntPtr wv3)
+    {
+        int value = 0;
+        var fn = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)Slot(wv3, WebView2Vtable.Wv2_3_get_IsSuspended);
+        return WebView2Native.Succeeded(fn(wv3, &value)) && value != 0;
+    }
+
     // ===================== ICoreWebView2_19 =====================
 
     public static readonly Guid IID_ICoreWebView2_19 =

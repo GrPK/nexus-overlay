@@ -814,7 +814,12 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     /// <summary>Hidden, the page stops rendering and is suspended, and a low memory target lets the runtime trim the renderer. Safe before the controller exists: the state is applied when it is created.</summary>
     public void SetHostVisible(bool visible)
     {
-        if (_hostVisible == visible) return;
+        if (_hostVisible == visible)
+        {
+            // Navigate and page posts resume a suspended page; each reconcile while hidden puts it back.
+            if (!visible) SuspendIfHidden();
+            return;
+        }
         _hostVisible = visible;
         if (_controller == IntPtr.Zero) return;
         if (visible)
@@ -826,6 +831,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
         if (!visible)
         {
             ApplyMemoryTarget(false);
+            Native.KillTimer(Hwnd, TIMER_PAINT_POLL);
             SuspendIfHidden();
         }
         // Widget views are separate controllers in child windows; the main controller's visibility does not reach them.
@@ -842,7 +848,7 @@ internal sealed unsafe class PanelKioskWindow : IWin32WindowOwner, IDisposable
     // hidden page re-renders them, measured on the Y70 at more renderer CPU than when visible.
     private void SuspendIfHidden()
     {
-        if (_hostVisible || _disposed || _coreWebView2_3 == IntPtr.Zero) return;
+        if (_hostVisible || _disposed || _coreWebView2_3 == IntPtr.Zero || Wv2.Wv2_3_IsSuspended(_coreWebView2_3)) return;
         if (_trySuspendHandler == IntPtr.Zero)
             _trySuspendHandler = WebView2Callbacks.CreateTrySuspendCompletedHandler(&OnTrySuspendCompletedStatic);
         var hr = Wv2.Wv2_3_TrySuspend(_coreWebView2_3, _trySuspendHandler);
